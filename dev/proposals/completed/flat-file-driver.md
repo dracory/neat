@@ -1179,8 +1179,8 @@ The `FilePath` field returns a path that the source will open. The source does N
 - Array source contracts: `contracts/database/orm/array_source.go`
 - Array source helper: `support/arraysource/from_slice.go`
 - Struct reflection helper: `support/structref/structref.go`
-- Array source helper proposal: `docs/proposals/completed/array-source-helper.md`
-- Array driver enhancement proposal: `docs/proposals/completed/array-driver-enhancement.md`
+- Array source helper proposal: `dev/proposals/completed/array-source-helper.md`
+- Array driver enhancement proposal: `dev/proposals/completed/array-driver-enhancement.md`
 - Go `encoding/csv` package: https://pkg.go.dev/encoding/csv
 - Go `encoding/json` package: https://pkg.go.dev/encoding/json
 - JSON Lines specification: https://jsonlines.org/

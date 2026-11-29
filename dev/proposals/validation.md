@@ -43,4 +43,4 @@ if err := db.Query().Model(&user).Validate(); err != nil {
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #17)
+- Extracted from `dev/proposals/feature-requests.md` (item #17)

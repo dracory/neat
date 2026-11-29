@@ -36,4 +36,4 @@ assert.SchemaSnapshot(t, migration)
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #12)
+- Extracted from `dev/proposals/feature-requests.md` (item #12)

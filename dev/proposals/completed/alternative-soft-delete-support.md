@@ -608,7 +608,7 @@ All questions raised during proposal review are resolved.
 ## References
 
 - Soft Deletes Documentation: `docs/soft-deletes.md`
-- Column naming proposal (implemented): `docs/proposals/alternative-soft-delete-column-naming.md`
+- Column naming proposal (implemented): `dev/proposals/alternative-soft-delete-column-naming.md`
 - Embed structs: `database/soft_delete/soft_delete.go`
 - `sql.NullTime` variants: `database/orm/model.go`
 - `SoftDeleteColumnNamer` interface: `contracts/database/orm/soft_delete.go`

@@ -59,4 +59,4 @@ db.SetConnMaxLifetime(5 * time.Minute)
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #7)
+- Extracted from `dev/proposals/feature-requests.md` (item #7)

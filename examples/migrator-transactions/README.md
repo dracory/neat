@@ -87,4 +87,4 @@ Transaction wrapping is currently disabled by default in the migrator package pe
 ## Related Documentation
 
 - [migrator Package README](../../database/migrator/README.md)
-- [Transaction Support Proposal](../../docs/proposals/migrator-transaction-support.md)
+- [Transaction Support Proposal](../../dev/proposals/migrator-transaction-support.md)

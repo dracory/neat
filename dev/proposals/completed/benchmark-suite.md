@@ -62,7 +62,7 @@ Create comprehensive benchmark suite.
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #8)
+- Extracted from `dev/proposals/feature-requests.md` (item #8)
 - GORM comparison: `benchmarks/gorm_comparison_test.go`
 - Per-engine benchmarks: `integration_tests/benchmarks/engine_benchmarks_test.go`
 - CI workflow: `.github/workflows/benchmarks.yml`

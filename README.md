@@ -344,7 +344,7 @@ var users []User
 err := db.Query().Model(&User{}).Where("active = ?", true).Get(&users)
 ```
 
-Column types are inferred from the CSV data (INTEGER, REAL, DATETIME, TEXT). The CSV header row defines column names. All tables are loaded into an in-memory SQLite database engine at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [csvdb-driver example](./examples/csvdb-driver) and the [proposal](./docs/proposals/completed/csv-directory-driver.md).
+Column types are inferred from the CSV data (INTEGER, REAL, DATETIME, TEXT). The CSV header row defines column names. All tables are loaded into an in-memory SQLite database engine at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [csvdb-driver example](./examples/csvdb-driver) and the [proposal](./dev/proposals/completed/csv-directory-driver.md).
 
 ## JSONDB Driver
 
@@ -372,7 +372,7 @@ var users []User
 err := db.Query().Model(&User{}).Where("active = ?", true).Get(&users)
 ```
 
-Object keys across rows define the column schema, with type inference and widening done automatically. All tables are loaded into an in-memory SQLite database engine at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [jsondb-driver example](./examples/jsondb-driver) and the [proposal](./docs/proposals/completed/json-directory-driver.md).
+Object keys across rows define the column schema, with type inference and widening done automatically. All tables are loaded into an in-memory SQLite database engine at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [jsondb-driver example](./examples/jsondb-driver) and the [proposal](./dev/proposals/completed/json-directory-driver.md).
 
 ## XMLDB Driver
 
@@ -400,7 +400,7 @@ var users []User
 err := db.Query().Model(&User{}).Where("active = ?", true).Get(&users)
 ```
 
-Attributes and leaf sub-elements across rows define the column schema, with type inference and widening done automatically. All tables are loaded into an in-memory SQLite database at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [xmldb-driver example](./examples/xmldb-driver) and the [proposal](./docs/proposals/completed/xml-directory-driver.md).
+Attributes and leaf sub-elements across rows define the column schema, with type inference and widening done automatically. All tables are loaded into an in-memory SQLite database at connection open time, so the full query builder works: WHERE, JOIN, ORDER BY, aggregates, etc. See the [xmldb-driver example](./examples/xmldb-driver) and the [proposal](./dev/proposals/completed/xml-directory-driver.md).
 
 ## GODB Driver
 
@@ -444,7 +444,7 @@ db.Query().
     Get(&results)
 ```
 
-Struct slices are converted to rows using the same logic as `NewArraySourceFrom` (tag priority `db` > `neat` > `gorm` > snake_case, embedded structs flattened, association fields skipped). Go types map directly to SQLite types — `int`→INTEGER, `float64`→REAL, `bool`→INTEGER, `time.Time`→DATETIME, `[]byte`→BLOB, `string`→TEXT. An alternative `[]godb.Table` slice config style preserves table declaration order. See the [godb-driver example](./examples/godb-driver) and the [proposal](./docs/proposals/completed/go-directory-driver.md).
+Struct slices are converted to rows using the same logic as `NewArraySourceFrom` (tag priority `db` > `neat` > `gorm` > snake_case, embedded structs flattened, association fields skipped). Go types map directly to SQLite types — `int`→INTEGER, `float64`→REAL, `bool`→INTEGER, `time.Time`→DATETIME, `[]byte`→BLOB, `string`→TEXT. An alternative `[]godb.Table` slice config style preserves table declaration order. See the [godb-driver example](./examples/godb-driver) and the [proposal](./dev/proposals/completed/go-directory-driver.md).
 
 ## Azure Table Storage Driver
 

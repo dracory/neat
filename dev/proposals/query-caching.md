@@ -40,4 +40,4 @@ db.Query().Model(&User{}).CacheInvalidate("user:1")
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #2)
+- Extracted from `dev/proposals/feature-requests.md` (item #2)

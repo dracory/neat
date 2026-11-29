@@ -33,4 +33,4 @@ Add property-based tests for query builder.
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #11)
+- Extracted from `dev/proposals/feature-requests.md` (item #11)

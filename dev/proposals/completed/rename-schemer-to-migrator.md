@@ -68,7 +68,7 @@ func ValidateTableName(name string) error
 | `docs/migrations.html` | 2 | HTML docs |
 | `docs/api-reference.html` | 1 | HTML docs |
 | `database/schemer/README.md` | 3 | Package README |
-| `docs/proposals/completed/` | 9 | Historical proposals |
+| `dev/proposals/completed/` | 9 | Historical proposals |
 
 ## Proposed Changes
 
@@ -151,7 +151,7 @@ And their variable names:
 
 ### 7. Historical Proposals
 
-Completed proposals in `docs/proposals/completed/` that reference `schemer` should be left as-is for historical accuracy. Add a note at the top of each affected proposal:
+Completed proposals in `dev/proposals/completed/` that reference `schemer` should be left as-is for historical accuracy. Add a note at the top of each affected proposal:
 
 ```markdown
 > **Note**: The `schemer` package was renamed to `migrator` in a later release.

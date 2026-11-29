@@ -30,4 +30,4 @@ Add comprehensive event system for model and query lifecycle.
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #16)
+- Extracted from `dev/proposals/feature-requests.md` (item #16)

@@ -70,4 +70,4 @@ func CreatedAfter(date time.Time) Scope {
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #3)
+- Extracted from `dev/proposals/feature-requests.md` (item #3)

@@ -54,4 +54,4 @@ db.Debug().Query().Model(&User{}).Where("name = ?", "John").First(&user)
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #4)
+- Extracted from `dev/proposals/feature-requests.md` (item #4)

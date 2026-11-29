@@ -53,4 +53,4 @@ neat make:seeder UserSeeder
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #6)
+- Extracted from `dev/proposals/feature-requests.md` (item #6)

@@ -22,7 +22,7 @@ Add support for database-specific features.
 
 - JSON query methods (`WhereJsonContains`, `WhereJsonContainsKey`, `WhereJsonLength`) using `->` operator syntax for MySQL, PostgreSQL, and SQLite
 - Schema grammars for PostgreSQL, MySQL, SQLite, SQL Server, and Oracle with column type support (JSONB, fulltext indexes)
-- Open proposal for driver-specific JSON grammar at `docs/proposals/driver-specific-json-query-support.md`
+- Open proposal for driver-specific JSON grammar at `dev/proposals/driver-specific-json-query-support.md`
 - Integration tests for JSON queries across MySQL, PostgreSQL, SQLite, CockroachDB, and TiDB
 - CockroachDB and TiDB integration test suites (37 and 48 test files respectively)
 - Turso integration test suite (37 test files)
@@ -54,5 +54,5 @@ Add support for database-specific features.
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #15)
-- Related proposal: `docs/proposals/driver-specific-json-query-support.md`
+- Extracted from `dev/proposals/feature-requests.md` (item #15)
+- Related proposal: `dev/proposals/driver-specific-json-query-support.md`

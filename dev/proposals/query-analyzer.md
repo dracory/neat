@@ -54,4 +54,4 @@ db.Query().On("slowQuery", func(q Query, duration time.Duration) {
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #20)
+- Extracted from `dev/proposals/feature-requests.md` (item #20)

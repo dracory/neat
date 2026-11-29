@@ -210,4 +210,4 @@ go test -v
 ## Related Documentation
 
 - [migrator Package README](../../database/migrator/README.md)
-- [migrator Package Proposal](../../docs/proposals/migrator-package.md)
+- [migrator Package Proposal](../../dev/proposals/migrator-package.md)

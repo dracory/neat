@@ -383,6 +383,6 @@ The `tableName` parameter is passed because the source may not know its own tabl
 - Sushi (Laravel array driver): https://github.com/calebporzio/sushi
 - Array driver implementation: `database/driver/array.go`
 - Array source contracts: `contracts/database/orm/array_source.go`
-- Flat-file driver proposal: `docs/proposals/flat-file-driver.md`
+- Flat-file driver proposal: `dev/proposals/flat-file-driver.md`
 - SQLite VACUUM INTO: https://www.sqlite.org/lang_vacuum.html
 - SQLite ATTACH DATABASE: https://www.sqlite.org/lang_attach.html

@@ -56,5 +56,5 @@ db.Query().Model(&User{}).With("Roles").Find(&users)
 
 ## References
 
-- Extracted from `docs/proposals/feature-requests.md` (item #1)
+- Extracted from `dev/proposals/feature-requests.md` (item #1)
 - GORM many-to-many: https://gorm.io/docs/many_to_many.html
