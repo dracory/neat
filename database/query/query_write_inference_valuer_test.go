@@ -1,6 +1,6 @@
 package query_test
 
-// Regression tests for docs/proposals/write-ops-model-inference-and-valuer.md
+// Regression tests for docs/proposals/completed/write-ops-model-inference-and-valuer.md
 //
 // 1. Write ops (and reads) should resolve the table from the value's
 //    TableName() method or struct-name convention when .Model()/.Table()

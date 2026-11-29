@@ -75,6 +75,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Write operations: table inference and Valuer on nil values** — `Create`, `Save`, `Update`, `Delete`, and related write ops resolve the table from `TableName()` or struct name without `.Model()`, and nil `driver.Valuer` fields are bound (see `docs/proposals/completed/write-ops-model-inference-and-valuer.md`)
 - **Embedded filesystem support** — CSVDB, JSONDB, XMLDB drivers now accept `embed.FS` via `ConnectionConfig.FS` field (see `docs/proposals/completed/embedded-flat-file-sources.md`)
 - **Driver constants refactoring** — All driver string literals replaced with `contracts.Driver*` constants for type safety
 - **CockroachDB integration tests** — 37 test files covering full query builder surface
