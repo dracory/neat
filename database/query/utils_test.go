@@ -638,6 +638,18 @@ func TestIsStringIDModel(t *testing.T) {
 	if !isStringIDModel([]Product{{ID: "abc"}}) {
 		t.Error("expected slice of string-ID models to be short ID model")
 	}
+	if !isStringIDModel(map[string]any{"id": "01jexample", "name": "dynamic"}) {
+		t.Error("expected dynamic map row with string id to be string ID model")
+	}
+	if isStringIDModel(map[string]any{"id": int64(7), "name": "dynamic"}) {
+		t.Error("expected dynamic map row with numeric id to not be string ID model")
+	}
+	if isStringIDModel(map[string]any{"name": "dynamic"}) {
+		t.Error("expected dynamic map row without id to not be string ID model")
+	}
+	if !isStringIDModel([]map[string]any{{"id": "01jexample"}}) {
+		t.Error("expected slice of dynamic string-id map rows to be string ID model")
+	}
 }
 
 func TestIsSimpleIdentifier(t *testing.T) {

@@ -335,8 +335,11 @@ func isPrimaryKeyZero(value any) bool {
 	return true
 }
 
-// isStringIDModel reports whether the value is a struct (or slice of structs)
-// with a string ID field, indicating it uses client-generated string IDs.
+// isStringIDModel reports whether the value is a struct/map (or slice of
+// structs/maps) with a string ID field, indicating it uses client-generated
+// string IDs. Entity-store style writes pass dynamic map rows rather than
+// typed models, so the map case must suppress database numeric-ID retrieval
+// exactly like a string-ID struct does.
 func isStringIDModel(value any) bool {
 	v := reflect.ValueOf(value)
 	if v.Kind() == reflect.Pointer {
@@ -354,6 +357,25 @@ func isStringIDModel(value any) bool {
 			elem = elem.Elem()
 		}
 		v = elem
+	}
+	if v.Kind() == reflect.Map {
+		if v.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		for _, name := range []string{"id", "ID", "Id"} {
+			value := v.MapIndex(reflect.ValueOf(name))
+			if !value.IsValid() {
+				continue
+			}
+			if value.Kind() == reflect.Interface {
+				if value.IsNil() {
+					return false
+				}
+				value = value.Elem()
+			}
+			return value.Kind() == reflect.String
+		}
+		return false
 	}
 	if v.Kind() != reflect.Struct {
 		return false
