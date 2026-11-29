@@ -1,7 +1,7 @@
 # Proposal: ClickHouse Support Investigation and Integration Tests
 
 **Date**: August 8, 2026
-**Status**: Proposal
+**Status**: Proposal — verified unimplemented as of November 29, 2026: no ClickHouse driver or dialect exists, `createDriver` in `database/orm/orm.go` has no ClickHouse case, and there is no `integration_tests/clickhouse/` directory
 **Priority**: Low
 
 ## Problem

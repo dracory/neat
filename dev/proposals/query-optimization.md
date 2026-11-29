@@ -1,7 +1,7 @@
 # Query Optimization
 
 **Date**: June 1, 2026
-**Last Reviewed**: August 25, 2026
+**Last Reviewed**: November 29, 2026
 **Status**: Partially Done
 **Priority**: High
 **Impact**: High
@@ -20,16 +20,17 @@ Add automatic query optimization features.
 
 ## Implemented
 
-- Eager loading via `With()` in `database/query/query_relations.go`
-- Nested eager loading (e.g. `With("Posts.Comments")`)
+- Eager loading via `With()` in `database/query/query_relations.go`, including nested eager loading (e.g. `With("Posts.Comments")`) — **note**: as of November 29, 2026 this executes one query per parent record per relation (the classic N+1 pattern); there is no batching yet
 - `Without()` to remove relations from eager loading
+- `WithCount()` / `WithExists()` — implemented as correlated subqueries in the SELECT clause
 - Connection pool configuration on the database layer
 - `ConnectionConfig` now uses type-safe `contracts.Driver` instead of string literals for driver references
 
 ## Remaining Work
 
-- Automatic query batching to prevent N+1 across collections
+- Automatic query batching to prevent N+1 across collections — `loadRelationsWithConn` in `database/query/query_relations.go` currently loops over each parent record and fires a separate `WHERE fk = ?` query per record; it should instead collect all parent IDs and issue one `WHERE fk IN (?)` query per relation, then distribute rows. This is the highest-impact gap.
 - Automatic join optimization (collapse `With` into a single query where possible)
+- Relation-load errors are silently swallowed in `query_relations.go` (`continue` on error) — they should surface or at least be configurable
 - Connection pool health checks and recommendations
 - Performance monitoring hooks
 

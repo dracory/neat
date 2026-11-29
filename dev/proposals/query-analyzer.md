@@ -1,7 +1,7 @@
 # Query Analyzer
 
 **Date**: June 1, 2026
-**Last Reviewed**: August 25, 2026
+**Last Reviewed**: November 29, 2026
 **Status**: Partially Done
 **Priority**: Medium
 **Impact**: High
@@ -23,12 +23,13 @@ Add query analysis and optimization recommendations.
 - **Slow query detection** — `SlowThreshold` field on `DBConfig` (in milliseconds) configures the threshold. When a query exceeds it, a warning is emitted via the query helpers (`database/query/query_helpers.go`). See also the `Debug` toggle on `DBConfig`.
 - **DSN redaction** — `redactDSN()` in `database/db.go` strips credentials from DSN strings for safe logging.
 - **Query validation** — `validate()` in `database/query/query_helpers.go` checks for nil DB, missing table, and build errors before executing terminal methods.
+- **Query log infrastructure** — `EnableQueryLog()` / `GetQueryLog()` / `FlushQueryLog()` / `DisableQueryLog()` in `database/db.go` capture executed queries as `orm.QueryLog` entries (`{Query, Bindings, Time}`). This is a raw per-query list with no aggregation — a foundation for the metrics work below. Caveat: only successful queries are logged; failures never reach the log.
 
 ## Not Yet Implemented
 
-- EXPLAIN parsing and index recommendations
+- EXPLAIN parsing and index recommendations — no EXPLAIN support exists anywhere in `database/`
 - Query pattern detection
-- Performance metrics aggregation
+- Performance metrics aggregation (counts/durations grouped by query shape over the query log)
 - The `.Explain()` and `.On("slowQuery", ...)` API shown below is still proposed, not implemented
 
 ## Proposed Features

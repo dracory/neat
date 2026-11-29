@@ -1,7 +1,7 @@
 # Feature Requests Proposal
 
 **Date**: June 1, 2026
-**Last Reviewed**: August 25, 2026
+**Last Reviewed**: November 29, 2026
 **Status**: Open for Discussion
 
 ## Overview
@@ -17,13 +17,13 @@ This document is an index of proposed feature improvements for Neat ORM. Each fe
 
 ## Priority Matrix
 
-Updated August 25, 2026 to reflect current implementation status.
+Updated November 29, 2026 to reflect current implementation status. A codebase audit on that date confirmed every status below — no proposal marked open or partial turned out to be secretly completed.
 
 | # | Feature | Status | Priority | Impact | Effort | ROI |
 |---|---------|--------|----------|--------|--------|-----|
 | 1 | [ManyToMany Relationships](many-to-many-relationships.md) | Not Started | High | High | High | High |
 | 2 | [Query Caching](query-caching.md) | Not Started | Medium | Medium | Medium | Medium |
-| 3 | [Advanced Scopes](advanced-scopes.md) | Partially Done | Medium | Medium | Low | High |
+| 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
 | 4 | [Better Error Messages](better-error-messages.md) | Partially Done | High | High | Low | Very High |
 | 6 | [CLI Tools](cli-tools.md) | Not Started | Medium | High | Medium | High |
 | 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
@@ -53,16 +53,15 @@ Updated August 25, 2026 to reflect current implementation status.
 Updated August 25, 2026. Completed and rejected items are excluded.
 
 ### Phase 1 (Quick Wins - Low Effort, High Impact)
-- [Better Error Messages](better-error-messages.md) (remaining: SQL context in errors, execution time, stack traces)
+- [Better Error Messages](better-error-messages.md) (remaining: failure-path logging/timing, debug-mode query shape in errors, stack traces — embedding raw SQL/parameters in production errors is deliberately excluded per the security review)
 - [Snapshot Testing](snapshot-testing.md)
-- [Advanced Scopes](advanced-scopes.md) (remaining: global scopes on model)
 
 ### Phase 2 (Core Features - Medium Effort, High Impact)
 - [ManyToMany Relationships](many-to-many-relationships.md)
 - [CLI Tools](cli-tools.md)
-- [Query Optimization](query-optimization.md) (remaining: N+1 batching, join optimization)
+- [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
 - [Validation](validation.md)
-- [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation)
+- [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
 
 ### Phase 3 (Enhanced Experience - Medium/High Effort)
 - [Query Caching](query-caching.md)

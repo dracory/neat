@@ -1,9 +1,18 @@
 # Driver-Specific JSON Query Support
 
 **Date**: June 3, 2026
-**Last Reviewed**: August 25, 2026
-**Status**: Proposal
+**Last Reviewed**: November 29, 2026
+**Status**: Proposal — still unimplemented as of November 29, 2026
 **Priority**: Medium
+
+## Implementation Status (as of November 29, 2026)
+
+- No `database/driver/grammar/` package exists; the architecture below is still proposed, not implemented.
+- The JSON where-methods are implemented inline in `database/query/query_where.go` with per-dialect path helpers: `splitJsonColumn` (SQLite), `splitJsonColumnForMySQL`, `splitJsonColumnForPostgreSQL`. Dialect detection lives in `database/query/query_constructors.go` (`isPostgres`, `isMySQL`, `isSQLite` — the latter also covering Turso and Array).
+- **Oracle and SQL Server have no dialect branches at all** — they silently fall through to MySQL-style `JSON_CONTAINS` / `JSON_CONTAINS_PATH` / `JSON_LENGTH` syntax, which is invalid on both databases.
+- Oracle and SQL Server JSON integration tests remain fully skipped (`integration_tests/oracle/oracle_query_json_test.go`, `integration_tests/sqlserver/sqlserver_query_json_test.go`).
+- JSON path *updates* (`addJSONPath` in `database/query/builder_update.go`) exist only for MySQL and SQLite-compatible dialects; PostgreSQL, Oracle, and SQL Server fall back to assigning to a literally-quoted column named e.g. `"data->name"`.
+- No `JSON_VALUE`, `JSON_EXISTS`, `JSON_TABLE`, `JSON_QUERY`, `JSON_MODIFY`, or `OPENJSON` generation exists anywhere in `database/`.
 
 ## Problem Statement
 

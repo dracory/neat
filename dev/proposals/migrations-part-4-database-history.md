@@ -1,9 +1,11 @@
 # Migrations Part 4: `database_history` — One Append-Only Table for Migrations and Seeders
 
 **Date**: October 9, 2026
-**Status**: Proposed
+**Status**: Proposed — verified unimplemented as of November 29, 2026
 **Priority**: Medium
 **Author**: Neat ORM Team
+
+> **Review note (November 29, 2026)**: None of the distinguishing Part 4 features exist yet: the tracker table is still `migration_tracker` (`database/migrator/migrator.go`), there is no `kind` column, no `database_history` rename or copy-upgrade path, and `seeder.Runner.CallOnce` still uses a process-local in-memory map with no durable history. The Parts 2–3 append-only machinery this proposal builds on **is** in place: status/error/timestamp columns, `recordFailure`, rollback rows, and the public `Status()` API (latest-state-per-migration; there is no exported full-history API — `trackerHistory` remains unexported).
 
 ## Overview
 

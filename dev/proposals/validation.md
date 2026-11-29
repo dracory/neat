@@ -1,7 +1,7 @@
 # Validation
 
 **Date**: June 1, 2026
-**Last Reviewed**: August 25, 2026
+**Last Reviewed**: November 29, 2026
 **Status**: Not Started
 **Priority**: Medium
 **Impact**: High
@@ -40,6 +40,12 @@ if err := db.Query().Model(&user).Validate(); err != nil {
 - Custom validation rules
 - Localization support
 - Validation groups
+
+## Review Notes (November 29, 2026)
+
+- Confirmed unimplemented: no `validate` struct tags in model code, no `Validate()` model API, no validation library dependency in `go.mod`, no validation example in `examples/`.
+- The only exported `Validate()` methods are connection/db config validation (`database/db/config_builder.go`) — unrelated to model validation.
+- `errors/list.go` already defines validation error constants (`ValidationDataInvalidType`, `ValidationDuplicateFilter`, `ValidationDuplicateRule`, `ValidationEmptyData`, `ValidationEmptyRules`), but nothing references them — they anticipate this feature.
 
 ## References
 

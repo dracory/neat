@@ -1,7 +1,7 @@
 # Proposal: GaussDB Support and Integration Tests
 
 **Date**: August 8, 2026
-**Status**: Proposal
+**Status**: Proposal — verified unimplemented as of November 29, 2026: no GaussDB driver or dialect exists, `createDriver` in `database/orm/orm.go` has no GaussDB case, and there is no `integration_tests/gaussdb/` directory. Note the TiDB/CockroachDB precedent: both reuse the MySQL/PostgreSQL drivers without separate dialects, which supports this proposal's hypothesis that the PostgreSQL driver may work with GaussDB as-is — still unverified.
 **Priority**: Medium
 
 ## Problem
