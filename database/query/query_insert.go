@@ -49,7 +49,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 			row = dbConn.QueryRowContext(ctx, insertSQL, args...)
 		}
 		if err := row.Scan(&lastID); err != nil {
-			return 0, fmt.Errorf("failed to get inserted ID: %w", err)
+			return 0, q.failQuery(insertSQL, args, start, fmt.Errorf("failed to get inserted ID: %w", err))
 		}
 	} else if q.isOracle() {
 		// Oracle: go-ora driver has issues with RETURNING clause and LastInsertId
@@ -67,7 +67,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 			_, err = dbConn.ExecContext(ctx, insertSQL, args...)
 		}
 		if err != nil {
-			return 0, fmt.Errorf("failed to execute INSERT query: %w", err)
+			return 0, q.failQuery(insertSQL, args, start, fmt.Errorf("failed to execute INSERT query: %w", err))
 		}
 
 		// Get table name and query the sequence current value
@@ -116,6 +116,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 				// Fall back to MAX(id) as a last resort. The race window is acknowledged;
 				// callers that need strict correctness should wrap InsertGetId in a transaction.
 				maxIDQuery := fmt.Sprintf("SELECT MAX(id) FROM %q", strings.ToUpper(tableName))
+				maxIDStart := time.Now()
 				if q.tx != nil {
 					err = q.tx.QueryRowContext(ctx, maxIDQuery).Scan(&lastID)
 				} else {
@@ -126,7 +127,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 					err = dbConn2.QueryRowContext(ctx, maxIDQuery).Scan(&lastID)
 				}
 				if err != nil {
-					return 0, fmt.Errorf("failed to get last inserted ID: %w", err)
+					return 0, q.failQuery(maxIDQuery, nil, maxIDStart, fmt.Errorf("failed to get last inserted ID: %w", err))
 				}
 			}
 		} else {
@@ -145,7 +146,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 			result, err = dbConn.ExecContext(ctx, insertSQL, args...)
 		}
 		if err != nil {
-			return 0, fmt.Errorf("failed to execute INSERT query: %w", err)
+			return 0, q.failQuery(insertSQL, args, start, fmt.Errorf("failed to execute INSERT query: %w", err))
 		}
 		lastID, err = result.LastInsertId()
 		if err != nil {

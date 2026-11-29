@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"time"
 )
 
 // Chunk processes the query results in chunks and calls the callback for each chunk.
@@ -15,13 +16,15 @@ func (q *Query) Chunk(size int, callback any) error {
 	// Execute query
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	var err error
 	if q.tx != nil {
 		rows, err := q.tx.QueryContext(ctx, sql, args...)
 		if err != nil {
-			return fmt.Errorf("failed to execute CHUNK query: %w", err)
+			return q.failQuery(sql, args, start, fmt.Errorf("failed to execute CHUNK query: %w", err))
 		}
 		defer func() { _ = rows.Close() }()
+		q.logQuery(sql, args, start)
 
 		return q.chunkRows(rows, size, callback)
 	}
@@ -33,9 +36,10 @@ func (q *Query) Chunk(size int, callback any) error {
 
 	rows, err := databaseConn.QueryContext(ctx, sql, args...)
 	if err != nil {
-		return fmt.Errorf("failed to execute CHUNK query: %w", err)
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute CHUNK query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
+	q.logQuery(sql, args, start)
 
 	return q.chunkRows(rows, size, callback)
 }

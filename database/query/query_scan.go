@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"time"
 )
 
 // Scan executes the query and scans the results into the destination.
@@ -21,13 +22,15 @@ func (q *Query) Scan(dest any) error {
 	// Execute query
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	var err error
 	if q.tx != nil {
 		rows, err := q.tx.QueryContext(ctx, sql, args...)
 		if err != nil {
-			return q.sanitizeError(fmt.Errorf("failed to execute SCAN query: %w", err))
+			return q.failQuery(sql, args, start, fmt.Errorf("failed to execute SCAN query: %w", err))
 		}
 		defer func() { _ = rows.Close() }()
+		q.logQuery(sql, args, start)
 
 		return q.scanRows(rows, dest)
 	}
@@ -39,9 +42,10 @@ func (q *Query) Scan(dest any) error {
 
 	rows, err := databaseConn.QueryContext(ctx, sql, args...)
 	if err != nil {
-		return q.sanitizeError(fmt.Errorf("failed to execute SCAN query: %w", err))
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute SCAN query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
+	q.logQuery(sql, args, start)
 
 	return q.scanRows(rows, dest)
 }

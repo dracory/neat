@@ -120,6 +120,7 @@ func (q *Query) Exec(sql string, values ...any) (*orm.Result, error) {
 	// Execute raw SQL
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	var err error
 	var result interface{ RowsAffected() (int64, error) }
 	if q.tx != nil {
@@ -133,8 +134,9 @@ func (q *Query) Exec(sql string, values ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, q.sanitizeError(fmt.Errorf("failed to execute raw SQL: %w", err))
+		return nil, q.failQuery(sql, values, start, fmt.Errorf("failed to execute raw SQL: %w", err))
 	}
+	q.logQuery(sql, values, start)
 
 	if result == nil {
 		return &orm.Result{
@@ -237,7 +239,7 @@ func (q *Query) RestoreSoftDeleted(model ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, q.sanitizeError(fmt.Errorf("failed to execute RESTORE query: %w", err))
+		return nil, q.failQuery(sql, args, start, fmt.Errorf("failed to execute RESTORE query: %w", err))
 	}
 	q.logQuery(sql, args, start)
 
@@ -316,7 +318,7 @@ func (q *Query) ForceDelete(value ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, clone.sanitizeError(fmt.Errorf("failed to execute FORCE DELETE query: %w", err))
+		return nil, clone.failQuery(sql, args, start, fmt.Errorf("failed to execute FORCE DELETE query: %w", err))
 	}
 	clone.logQuery(sql, args, start)
 

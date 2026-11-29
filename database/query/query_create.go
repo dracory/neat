@@ -110,7 +110,7 @@ func (q *Query) Create(value any) error {
 			var rows *sql.Rows
 			rows, err = q.tx.QueryContext(ctx, sqlStr, args...)
 			if err != nil {
-				return q.sanitizeError(fmt.Errorf("failed to execute INSERT query: %w", err))
+				return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute INSERT query: %w", err))
 			}
 			defer func() { _ = rows.Close() }()
 
@@ -125,7 +125,7 @@ func (q *Query) Create(value any) error {
 				for rows.Next() {
 					var lastID int64
 					if err := rows.Scan(&lastID); err != nil {
-						return fmt.Errorf("failed to scan returned ID: %w", err)
+						return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to scan returned ID: %w", err))
 					}
 					if i < v.Len() {
 						elem := v.Index(i)
@@ -139,19 +139,19 @@ func (q *Query) Create(value any) error {
 					i++
 				}
 				if err := rows.Err(); err != nil {
-					return fmt.Errorf("error during rows iteration: %w", err)
+					return q.failQuery(sqlStr, args, start, fmt.Errorf("error during rows iteration: %w", err))
 				}
 			} else {
 				// Single insert: scan one ID
 				if rows.Next() {
 					var lastID int64
 					if err := rows.Scan(&lastID); err != nil {
-						return fmt.Errorf("failed to scan returned ID: %w", err)
+						return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to scan returned ID: %w", err))
 					}
 					setModelPrimaryKey(value, lastID)
 				}
 				if err := rows.Err(); err != nil {
-					return fmt.Errorf("error during rows iteration: %w", err)
+					return q.failQuery(sqlStr, args, start, fmt.Errorf("error during rows iteration: %w", err))
 				}
 			}
 		} else {
@@ -168,7 +168,7 @@ func (q *Query) Create(value any) error {
 			var rows *sql.Rows
 			rows, err = dbConn.QueryContext(ctx, sqlStr, args...)
 			if err != nil {
-				return q.sanitizeError(fmt.Errorf("failed to execute INSERT query: %w", err))
+				return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute INSERT query: %w", err))
 			}
 			defer func() { _ = rows.Close() }()
 
@@ -183,7 +183,7 @@ func (q *Query) Create(value any) error {
 				for rows.Next() {
 					var lastID int64
 					if err := rows.Scan(&lastID); err != nil {
-						return fmt.Errorf("failed to scan returned ID: %w", err)
+						return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to scan returned ID: %w", err))
 					}
 					if i < v.Len() {
 						elem := v.Index(i)
@@ -197,19 +197,19 @@ func (q *Query) Create(value any) error {
 					i++
 				}
 				if err := rows.Err(); err != nil {
-					return fmt.Errorf("error during rows iteration: %w", err)
+					return q.failQuery(sqlStr, args, start, fmt.Errorf("error during rows iteration: %w", err))
 				}
 			} else {
 				// Single insert: scan one ID
 				if rows.Next() {
 					var lastID int64
 					if err := rows.Scan(&lastID); err != nil {
-						return fmt.Errorf("failed to scan returned ID: %w", err)
+						return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to scan returned ID: %w", err))
 					}
 					setModelPrimaryKey(value, lastID)
 				}
 				if err := rows.Err(); err != nil {
-					return fmt.Errorf("error during rows iteration: %w", err)
+					return q.failQuery(sqlStr, args, start, fmt.Errorf("error during rows iteration: %w", err))
 				}
 			}
 		} else {
@@ -218,7 +218,7 @@ func (q *Query) Create(value any) error {
 	}
 
 	if err != nil {
-		return q.sanitizeError(fmt.Errorf("failed to execute INSERT query: %w", err))
+		return q.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute INSERT query: %w", err))
 	}
 	q.logQuery(sqlStr, args, start)
 

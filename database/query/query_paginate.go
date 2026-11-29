@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"time"
 )
 
 // Paginate paginates the query results.
@@ -34,13 +35,15 @@ func (q *Query) Paginate(page, limit int, dest any, total *int64) error {
 	// Execute query
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	var err error
 	if q.tx != nil {
 		rows, err := q.tx.QueryContext(ctx, sql, args...)
 		if err != nil {
-			return fmt.Errorf("failed to execute PAGINATE query: %w", err)
+			return q.failQuery(sql, args, start, fmt.Errorf("failed to execute PAGINATE query: %w", err))
 		}
 		defer func() { _ = rows.Close() }()
+		q.logQuery(sql, args, start)
 
 		return q.scanRows(rows, dest)
 	}
@@ -52,9 +55,10 @@ func (q *Query) Paginate(page, limit int, dest any, total *int64) error {
 
 	rows, err := databaseConn.QueryContext(ctx, sql, args...)
 	if err != nil {
-		return fmt.Errorf("failed to execute PAGINATE query: %w", err)
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute PAGINATE query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
+	q.logQuery(sql, args, start)
 
 	return q.scanRows(rows, dest)
 }

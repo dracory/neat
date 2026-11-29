@@ -23,7 +23,7 @@ Add query analysis and optimization recommendations.
 - **Slow query detection** — `SlowThreshold` field on `DBConfig` (in milliseconds) configures the threshold. When a query exceeds it, a warning is emitted via the query helpers (`database/query/query_helpers.go`). See also the `Debug` toggle on `DBConfig`.
 - **DSN redaction** — `redactDSN()` in `database/db.go` strips credentials from DSN strings for safe logging.
 - **Query validation** — `validate()` in `database/query/query_helpers.go` checks for nil DB, missing table, and build errors before executing terminal methods.
-- **Query log infrastructure** — `EnableQueryLog()` / `GetQueryLog()` / `FlushQueryLog()` / `DisableQueryLog()` in `database/db.go` capture executed queries as `orm.QueryLog` entries (`{Query, Bindings, Time}`). This is a raw per-query list with no aggregation — a foundation for the metrics work below. Caveat: only successful queries are logged; failures never reach the log.
+- **Query log infrastructure** — `EnableQueryLog()` / `GetQueryLog()` / `FlushQueryLog()` / `DisableQueryLog()` in `database/db.go` capture executed queries as `orm.QueryLog` entries (`{Query, Bindings, Time}`). This is a raw per-query list with no aggregation — a foundation for the metrics work below. Successful queries and terminal execution failures are logged with fractional-millisecond durations.
 
 ## Not Yet Implemented
 

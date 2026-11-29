@@ -120,7 +120,7 @@ func (q *Query) SoftDelete(value ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, query.sanitizeError(fmt.Errorf("failed to execute SOFT DELETE query: %w", err))
+		return nil, query.failQuery(deleteSQL, args, start, fmt.Errorf("failed to execute SOFT DELETE query: %w", err))
 	}
 	query.logQuery(deleteSQL, args, start)
 

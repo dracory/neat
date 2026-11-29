@@ -33,7 +33,7 @@ func (q *Query) Find(dest any, conds ...any) error {
 	if clone.tx != nil {
 		rows, err := clone.tx.QueryContext(ctx, sql, args...)
 		if err != nil {
-			return clone.sanitizeError(fmt.Errorf("failed to execute query: %w", err))
+			return clone.failQuery(sql, args, start, fmt.Errorf("failed to execute query: %w", err))
 		}
 		defer func() { _ = rows.Close() }()
 		clone.logQuery(sql, args, start)
@@ -47,7 +47,7 @@ func (q *Query) Find(dest any, conds ...any) error {
 
 	rows, err := dbConn.QueryContext(ctx, sql, args...)
 	if err != nil {
-		return clone.sanitizeError(fmt.Errorf("failed to execute query: %w", err))
+		return clone.failQuery(sql, args, start, fmt.Errorf("failed to execute query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
 	clone.logQuery(sql, args, start)

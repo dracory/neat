@@ -49,7 +49,7 @@ func (q *Query) Count(count *int64) error {
 	}
 
 	if err != nil {
-		return q.sanitizeError(fmt.Errorf("failed to execute COUNT query: %w", err))
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute COUNT query: %w", err))
 	}
 
 	// Log query if enabled
@@ -102,7 +102,7 @@ func (q *Query) Sum(column string, dest any) error {
 			zeroValue(dest)
 			return nil
 		}
-		return q.sanitizeError(fmt.Errorf("failed to execute SUM query: %w", err))
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute SUM query: %w", err))
 	}
 
 	// Log query if enabled
@@ -155,7 +155,7 @@ func (q *Query) Avg(column string, dest any) error {
 			zeroValue(dest)
 			return nil
 		}
-		return q.sanitizeError(fmt.Errorf("failed to execute AVG query: %w", err))
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute AVG query: %w", err))
 	}
 
 	// Log query if enabled
@@ -208,7 +208,7 @@ func (q *Query) Min(column string, dest any) error {
 			zeroValue(dest)
 			return nil
 		}
-		return q.sanitizeError(fmt.Errorf("failed to execute MIN query: %w", err))
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute MIN query: %w", err))
 	}
 
 	// Log query if enabled
@@ -261,7 +261,7 @@ func (q *Query) Max(column string, dest any) error {
 			zeroValue(dest)
 			return nil
 		}
-		return q.sanitizeError(fmt.Errorf("failed to execute MAX query: %w", err))
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute MAX query: %w", err))
 	}
 
 	// Log query if enabled
@@ -306,7 +306,7 @@ func (q *Query) Exists(exists *bool) error {
 	}
 
 	if err != nil {
-		return q.sanitizeError(fmt.Errorf("failed to execute EXISTS query: %w", err))
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute EXISTS query: %w", err))
 	}
 
 	*exists = count > 0
@@ -336,13 +336,15 @@ func (q *Query) Pluck(column string, dest any) error {
 	// Execute query
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	var err error
 	if q.tx != nil {
 		rows, err := q.tx.QueryContext(ctx, sql, args...)
 		if err != nil {
-			return q.sanitizeError(fmt.Errorf("failed to execute PLUCK query: %w", err))
+			return q.failQuery(sql, args, start, fmt.Errorf("failed to execute PLUCK query: %w", err))
 		}
 		defer func() { _ = rows.Close() }()
+		q.logQuery(sql, args, start)
 
 		return q.pluckRows(rows, dest)
 	}
@@ -354,9 +356,10 @@ func (q *Query) Pluck(column string, dest any) error {
 
 	rows, err := databaseConn.QueryContext(ctx, sql, args...)
 	if err != nil {
-		return q.sanitizeError(fmt.Errorf("failed to execute PLUCK query: %w", err))
+		return q.failQuery(sql, args, start, fmt.Errorf("failed to execute PLUCK query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
+	q.logQuery(sql, args, start)
 
 	return q.pluckRows(rows, dest)
 }
@@ -401,7 +404,7 @@ func (q *Query) Value(column string, dest any) error {
 			zeroValue(dest)
 			return nil
 		}
-		return q.sanitizeError(fmt.Errorf("failed to execute VALUE query: %w", err))
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute VALUE query: %w", err))
 	}
 
 	// Log query if enabled

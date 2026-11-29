@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/database/association"
@@ -141,10 +142,12 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	rows, err := conn.QueryContext(ctx, querySQL, args...)
 	if err != nil {
-		return fmt.Errorf("failed to query has-many relation %s: %w", relation, err)
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to query has-many relation %s: %w", relation, err))
 	}
+	q.logQuery(querySQL, args, start)
 	defer func() { _ = rows.Close() }()
 
 	// Scan rows into slice
@@ -229,10 +232,12 @@ func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relatio
 
 	ctx, cancel := q.timeoutContext()
 	defer cancel()
+	start := time.Now()
 	rows, err := conn.QueryContext(ctx, querySQL, args...)
 	if err != nil {
-		return fmt.Errorf("failed to query has-one relation %s: %w", relation, err)
+		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to query has-one relation %s: %w", relation, err))
 	}
+	q.logQuery(querySQL, args, start)
 	defer func() { _ = rows.Close() }()
 
 	// Scan directly into dest without using scanRows to avoid relation loading

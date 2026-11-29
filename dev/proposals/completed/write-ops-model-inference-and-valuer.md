@@ -59,4 +59,4 @@ Always chain `.Model(&T{})` (or `.Table("name")`) before `Create`/`Update`/`Dele
 ## References
 
 - Discovered while replacing GORM with neat in `goflow` (`pkg/flowadmin/storage/neat_storage.go`, commit pending)
-- Related: `dev/proposals/better-error-messages.md` (error sanitization hides the real error unless unwrapped or debug is enabled)
+- Related: `dev/proposals/completed/better-error-messages.md` (error sanitization hides the real error unless unwrapped or debug is enabled)

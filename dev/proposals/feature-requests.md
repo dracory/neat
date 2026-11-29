@@ -24,7 +24,7 @@ Updated November 29, 2026 to reflect current implementation status. A codebase a
 | 1 | [ManyToMany Relationships](many-to-many-relationships.md) | Not Started | High | High | High | High |
 | 2 | [Query Caching](query-caching.md) | Not Started | Medium | Medium | Medium | Medium |
 | 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
-| 4 | [Better Error Messages](better-error-messages.md) | Partially Done | High | High | Low | Very High |
+| 4 | [Better Error Messages](completed/better-error-messages.md) | Completed | — | — | — | — |
 | 6 | [CLI Tools](cli-tools.md) | Not Started | Medium | High | Medium | High |
 | 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
 | 8 | [Benchmark Suite](completed/benchmark-suite.md) | Completed | — | — | — | — |
@@ -53,7 +53,6 @@ Updated November 29, 2026 to reflect current implementation status. A codebase a
 Updated August 25, 2026. Completed and rejected items are excluded.
 
 ### Phase 1 (Quick Wins - Low Effort, High Impact)
-- [Better Error Messages](better-error-messages.md) (remaining: failure-path logging/timing, debug-mode query shape in errors, stack traces — embedding raw SQL/parameters in production errors is deliberately excluded per the security review)
 - [Snapshot Testing](snapshot-testing.md)
 
 ### Phase 2 (Core Features - Medium Effort, High Impact)
@@ -74,6 +73,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Better error messages** — failed queries now record execution timing, debug failures include normalized query shape plus duration and stack traces, and production redaction remains intact (see `dev/proposals/completed/better-error-messages.md`)
 - **Write operations: table inference and Valuer on nil values** — `Create`, `Save`, `Update`, `Delete`, and related write ops resolve the table from `TableName()` or struct name without `.Model()`, and nil `driver.Valuer` fields are bound (see `dev/proposals/completed/write-ops-model-inference-and-valuer.md`)
 - **Embedded filesystem support** — CSVDB, JSONDB, XMLDB drivers now accept `embed.FS` via `ConnectionConfig.FS` field (see `dev/proposals/completed/embedded-flat-file-sources.md`)
 - **Driver constants refactoring** — All driver string literals replaced with `contracts.Driver*` constants for type safety

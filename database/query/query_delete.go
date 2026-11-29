@@ -80,8 +80,6 @@ func (q *Query) Delete(value ...any) (*orm.Result, error) {
 		if deleteSQL == "" {
 			return nil, fmt.Errorf("failed to build SOFT DELETE query")
 		}
-		// Log the soft delete SQL for debugging
-		query.logQuery(deleteSQL, args, time.Now())
 	} else {
 		// Build DELETE query
 		builder := NewBuilder(query)
@@ -108,7 +106,7 @@ func (q *Query) Delete(value ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, query.sanitizeError(fmt.Errorf("failed to execute DELETE query: %w", err))
+		return nil, query.failQuery(deleteSQL, args, start, fmt.Errorf("failed to execute DELETE query: %w", err))
 	}
 	query.logQuery(deleteSQL, args, start)
 

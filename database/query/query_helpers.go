@@ -3,6 +3,8 @@ package query
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
@@ -11,8 +13,9 @@ import (
 
 // logQuery appends a QueryLog entry with the actual execution duration.
 // It also emits a warning via the logger when SlowThreshold is configured and exceeded.
-func (q *Query) logQuery(sql string, bindings []any, start time.Time) {
-	elapsed := float64(time.Since(start).Milliseconds())
+// It returns the elapsed execution time in milliseconds.
+func (q *Query) logQuery(sql string, bindings []any, start time.Time) float64 {
+	elapsed := float64(time.Since(start)) / float64(time.Millisecond)
 	if q.enableLog && q.queryLog != nil {
 		var loggedBindings []any
 		if q.IsDebug() {
@@ -27,9 +30,290 @@ func (q *Query) logQuery(sql string, bindings []any, start time.Time) {
 	// Slow-query warning
 	if q.dbConfig != nil && q.dbConfig.SlowThreshold > 0 && elapsed >= float64(q.dbConfig.SlowThreshold) {
 		if q.log != nil {
-			q.log.Warningf("[slow query %.1fms] %s [%d bindings redacted]", elapsed, sql, len(bindings))
+			q.log.Warningf("[slow query %.1fms] %s [%d bindings redacted]", elapsed, normalizeQueryShape(sql), len(bindings))
 		}
 	}
+	return elapsed
+}
+
+// queryError adds debug-only query context to an execution error. It is only
+// constructed when debug mode is enabled, so production error messages never
+// expose SQL text, query shape, timing, or stack details.
+type queryError struct {
+	inner      error
+	queryShape string
+	durationMs float64
+	stackTrace string
+}
+
+func (e *queryError) Error() string {
+	return fmt.Sprintf("%v\nquery shape: %s\nduration: %.1fms\nstack trace:\n%s", e.inner, e.queryShape, e.durationMs, e.stackTrace)
+}
+
+func (e *queryError) Unwrap() error { return e.inner }
+
+// QueryShape returns the normalized SQL shape with literals removed.
+func (e *queryError) QueryShape() string { return e.queryShape }
+
+// DurationMs returns the query execution time in milliseconds.
+func (e *queryError) DurationMs() float64 { return e.durationMs }
+
+// StackTrace returns the captured query error stack trace.
+func (e *queryError) StackTrace() string { return e.stackTrace }
+
+// failQuery records execution timing for a failed query and returns the error
+// sanitized for the current debug mode. In debug mode the returned error also
+// contains a normalized query shape and stack trace, and the logger receives a
+// single failure entry with duration and query shape. Parameter values are
+// never included in the normalized shape.
+func (q *Query) failQuery(sql string, bindings []any, start time.Time, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	elapsed := q.logQuery(sql, bindings, start)
+	if !q.IsDebug() {
+		return q.sanitizeErrorInternal(err, false)
+	}
+
+	shape := normalizeQueryShape(sql)
+	inner := err
+	err = &queryError{
+		inner:      inner,
+		queryShape: shape,
+		durationMs: elapsed,
+		stackTrace: captureStackTrace(3),
+	}
+	if q.log != nil {
+		q.log.Errorf("[failed query %.1fms] %s: %v", elapsed, shape, inner)
+	}
+	return q.sanitizeErrorInternal(err, false)
+}
+
+// normalizeQueryShape returns a compact representation of SQL with whitespace
+// collapsed and string, numeric, and dollar-quoted literals replaced by ?.
+// Comments are removed. The result is intended for diagnostics where parameter
+// values and inline literals must never appear.
+func normalizeQueryShape(sqlText string) string {
+	const maxQueryShapeLength = 500
+
+	sqlText = strings.TrimSpace(sqlText)
+	if sqlText == "" {
+		return ""
+	}
+
+	var b strings.Builder
+	b.Grow(len(sqlText))
+	pendingSpace := false
+	writeByte := func(c byte) {
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteByte(c)
+	}
+
+	for i := 0; i < len(sqlText); {
+		c := sqlText[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' {
+			pendingSpace = true
+			i++
+			continue
+		}
+
+		// Remove line comments.
+		if (c == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-') || c == '#' {
+			if c == '-' {
+				i += 2
+			} else {
+				i++
+			}
+			for i < len(sqlText) && sqlText[i] != '\n' {
+				i++
+			}
+			pendingSpace = true
+			continue
+		}
+
+		// Remove block comments.
+		if c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*' {
+			i += 2
+			for i+1 < len(sqlText) && !(sqlText[i] == '*' && sqlText[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(sqlText) {
+				i += 2
+			}
+			pendingSpace = true
+			continue
+		}
+
+		// Replace single-quoted string literals. Doubled quotes and
+		// backslash escapes are consumed as part of the literal.
+		if c == '\'' {
+			writeByte('?')
+			i++
+			for i < len(sqlText) {
+				if sqlText[i] == '\\' {
+					i += 2
+					continue
+				}
+				if sqlText[i] == '\'' {
+					if i+1 < len(sqlText) && sqlText[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+
+		// Preserve quoted identifiers so the shape remains useful for debugging.
+		// SQL strings use single quotes in the generated queries; double quotes,
+		// backticks, and brackets are identifier quoting mechanisms.
+		if c == '"' || c == '`' || c == '[' {
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			writeByte(c)
+			i++
+			for i < len(sqlText) {
+				current := sqlText[i]
+				b.WriteByte(current)
+				i++
+				if current == end {
+					if i < len(sqlText) && sqlText[i] == end {
+						b.WriteByte(sqlText[i])
+						i++
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+
+		// Preserve positional placeholders such as $1 and :1.
+		if (c == '$' || c == ':') && i+1 < len(sqlText) && isDigitByte(sqlText[i+1]) {
+			writeByte(c)
+			i++
+			for i < len(sqlText) && isDigitByte(sqlText[i]) {
+				writeByte(sqlText[i])
+				i++
+			}
+			continue
+		}
+
+		// Replace PostgreSQL dollar-quoted strings such as $$value$$ or $tag$value$tag$.
+		if c == '$' {
+			j := i + 1
+			for j < len(sqlText) && isIdentifierByte(sqlText[j]) {
+				j++
+			}
+			if j < len(sqlText) && sqlText[j] == '$' {
+				tag := sqlText[i : j+1]
+				rest := sqlText[j+1:]
+				if end := strings.Index(rest, tag); end >= 0 {
+					writeByte('?')
+					i = j + 1 + end + len(tag)
+					continue
+				}
+			}
+		}
+
+		// Replace numeric literals while preserving digits inside identifiers.
+		if isDigitByte(c) && (i == 0 || (!isIdentifierByte(sqlText[i-1]) && sqlText[i-1] != '$' && sqlText[i-1] != ':' && sqlText[i-1] != '?' && sqlText[i-1] != '@')) {
+			firstDigit := c
+			writeByte('?')
+			i++
+
+			// Hexadecimal literals such as 0xFF.
+			if firstDigit == '0' && i < len(sqlText) && (sqlText[i] == 'x' || sqlText[i] == 'X') {
+				i++
+				for i < len(sqlText) && isHexDigitByte(sqlText[i]) {
+					i++
+				}
+				continue
+			}
+
+			seenDot := false
+			for i < len(sqlText) {
+				if isDigitByte(sqlText[i]) {
+					i++
+					continue
+				}
+				if sqlText[i] == '.' && !seenDot && i+1 < len(sqlText) && isDigitByte(sqlText[i+1]) {
+					seenDot = true
+					i++
+					continue
+				}
+				if sqlText[i] == 'e' || sqlText[i] == 'E' {
+					j := i + 1
+					if j < len(sqlText) && (sqlText[j] == '+' || sqlText[j] == '-') {
+						j++
+					}
+					if j < len(sqlText) && isDigitByte(sqlText[j]) {
+						i = j + 1
+						for i < len(sqlText) && isDigitByte(sqlText[i]) {
+							i++
+						}
+						continue
+					}
+				}
+				break
+			}
+			continue
+		}
+
+		writeByte(c)
+		i++
+	}
+
+	shape := b.String()
+	if runes := []rune(shape); len(runes) > maxQueryShapeLength {
+		shape = string(runes[:maxQueryShapeLength]) + "..."
+	}
+	return shape
+}
+
+func isDigitByte(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func isHexDigitByte(c byte) bool {
+	return isDigitByte(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isIdentifierByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// captureStackTrace formats a compact stack trace for query diagnostics.
+func captureStackTrace(skip int) string {
+	pcs := make([]uintptr, 24)
+	n := runtime.Callers(skip, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	var b strings.Builder
+	for {
+		frame, more := frames.Next()
+		if frame.Function != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			fmt.Fprintf(&b, "%s\n    %s:%d", frame.Function, frame.File, frame.Line)
+		}
+		if !more {
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return "unavailable"
+	}
+	return b.String()
 }
 
 // invalidColumnError records a buildError for an invalid column reference

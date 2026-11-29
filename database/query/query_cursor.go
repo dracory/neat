@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
 )
@@ -19,6 +20,7 @@ func (q *Query) Cursor() (chan orm.Cursor, error) {
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
+	start := time.Now()
 	var rows *sql.Rows
 	var err error
 	if q.tx != nil {
@@ -35,8 +37,9 @@ func (q *Query) Cursor() (chan orm.Cursor, error) {
 
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("failed to execute cursor query: %w", err)
+		return nil, q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute cursor query: %w", err))
 	}
+	q.logQuery(querySQL, args, start)
 
 	// Create cursor channel
 	cursorChan := make(chan orm.Cursor, 10)

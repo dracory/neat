@@ -55,7 +55,7 @@ func (q *Query) Update(column any, value ...any) (*orm.Result, error) {
 	}
 
 	if err != nil {
-		return nil, q.sanitizeError(fmt.Errorf("failed to execute UPDATE query: %w", err))
+		return nil, q.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute UPDATE query: %w", err))
 	}
 	q.logQuery(sqlStr, args, start)
 

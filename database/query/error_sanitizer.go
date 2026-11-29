@@ -12,13 +12,20 @@ import (
 // Integrated into query execution error return paths (Scan, Exec, Create, Update, Delete, Restore, ForceDelete).
 // See docs/security-review.md Finding #4.
 func (q *Query) sanitizeError(err error) error {
+	return q.sanitizeErrorInternal(err, true)
+}
+
+// sanitizeErrorInternal sanitizes err and optionally emits the generic debug
+// database-error log entry. Query execution failures use logDebug=false because
+// failQuery already emits a purpose-built entry with timing and query shape.
+func (q *Query) sanitizeErrorInternal(err error, logDebug bool) error {
 	if err == nil {
 		return err
 	}
 
 	if q.IsDebug() {
 		// Log full error when debug is enabled
-		if q.log != nil {
+		if logDebug && q.log != nil {
 			q.log.Errorf("Database error: %v", err)
 		}
 		return err
