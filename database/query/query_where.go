@@ -507,10 +507,13 @@ func (q *Query) splitJsonColumnForMySQL(column string) (string, string) {
 	for _, segment := range segments {
 		head, indexes := jsonPathSegmentParts(segment)
 		if head != "" {
-			path.WriteString("." + head)
+			path.WriteString(".")
+			path.WriteString(head)
 		}
 		for _, index := range indexes {
-			path.WriteString("[" + index + "]")
+			path.WriteString("[")
+			path.WriteString(index)
+			path.WriteString("]")
 		}
 	}
 	return col, path.String()

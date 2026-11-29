@@ -138,7 +138,7 @@ func normalizeQueryShape(sqlText string) string {
 		// Remove block comments.
 		if c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*' {
 			i += 2
-			for i+1 < len(sqlText) && !(sqlText[i] == '*' && sqlText[i+1] == '/') {
+			for i+1 < len(sqlText) && (sqlText[i] != '*' || sqlText[i+1] != '/') {
 				i++
 			}
 			if i+1 < len(sqlText) {
