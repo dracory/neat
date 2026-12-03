@@ -417,29 +417,44 @@ func redactKeywordValueDSN(dsn string) (string, bool) {
 	return kvSensitiveValueRe.ReplaceAllString(dsn, "${1}[REDACTED]"), true
 }
 
-// redactQueryParams redacts sensitive query parameters (authToken, auth_token, jwt)
-// in a URL query string while preserving other parameters.
-// Uses url.ParseQuery to decode percent-encoded keys before comparison.
+// redactQueryParams redacts sensitive query parameters in a URL query string
+// while preserving other parameters exactly as written. It intentionally does
+// not use url.ParseQuery: malformed percent-encoding in one value must not
+// disable redaction of credentials in another value.
 func redactQueryParams(query string) string {
-	values, err := url.ParseQuery(query)
-	if err != nil {
-		return query
-	}
 	sensitiveKeys := map[string]bool{
-		"authtoken":  true,
-		"auth_token": true,
-		"jwt":        true,
+		"authtoken":     true,
+		"auth_token":    true,
+		"jwt":           true,
+		"password":      true,
+		"passwd":        true,
+		"pwd":           true,
+		"token":         true,
+		"access_token":  true,
+		"refresh_token": true,
+		"api_key":       true,
+		"apikey":        true,
+		"secret":        true,
 	}
-	var parts []string
-	for key, vals := range values {
-		if sensitiveKeys[strings.ToLower(key)] {
-			for range vals {
-				parts = append(parts, key+"=[REDACTED]")
-			}
+
+	parts := strings.Split(query, "&")
+	for i, part := range parts {
+		key := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			key = part[:eq]
+		}
+		decodedKey, err := url.QueryUnescape(key)
+		if err != nil {
+			// Fail closed: a malformed key cannot be proven non-sensitive.
+			return "[REDACTED]"
+		}
+		if !sensitiveKeys[strings.ToLower(decodedKey)] {
+			continue
+		}
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			parts[i] = part[:eq+1] + "[REDACTED]"
 		} else {
-			for _, v := range vals {
-				parts = append(parts, key+"="+v)
-			}
+			parts[i] = part + "=[REDACTED]"
 		}
 	}
 	return strings.Join(parts, "&")

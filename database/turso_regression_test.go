@@ -112,6 +112,32 @@ func TestRedactDSNPostgresAuthToken(t *testing.T) {
 	}
 }
 
+// TestRedactDSNMalformedSensitiveValue verifies malformed percent-encoding does
+// not disable redaction of a sensitive parameter value.
+func TestRedactDSNMalformedSensitiveValue(t *testing.T) {
+	dsn := "libsql://my-db.turso.io?authToken=secret%zz&foo=bar"
+	got := redactDSN(dsn)
+	if contains(got, "secret") {
+		t.Errorf("Expected malformed authToken value to be redacted, got: %s", got)
+	}
+	if !contains(got, "foo=bar") {
+		t.Errorf("Expected non-sensitive parameter to be preserved, got: %s", got)
+	}
+}
+
+// TestRedactDSNPasswordQueryParam verifies password-like URL query parameters
+// are redacted even when credentials are not in the userinfo component.
+func TestRedactDSNPasswordQueryParam(t *testing.T) {
+	dsn := "postgres://localhost:5432/mydb?password=secret-password&sslmode=require"
+	got := redactDSN(dsn)
+	if contains(got, "secret-password") {
+		t.Errorf("Expected password query parameter to be redacted, got: %s", got)
+	}
+	if !contains(got, "sslmode=require") {
+		t.Errorf("Expected non-sensitive parameter to be preserved, got: %s", got)
+	}
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsStr(s, substr))
 }

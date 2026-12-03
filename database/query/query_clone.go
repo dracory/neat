@@ -112,7 +112,9 @@ func (q *Query) Clone() orm.Query {
 	clone.afterRollback = append([]func() error{}, q.afterRollback...)
 
 	// Debug state
+	q.debugMu.RLock()
 	clone.debugState = q.debugState
+	q.debugMu.RUnlock()
 	clone.debugMu = sync.RWMutex{}
 
 	return clone

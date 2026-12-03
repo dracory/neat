@@ -20,7 +20,9 @@ func NewQuery(ctx context.Context, db *sql.DB, drv driver.Driver, connection str
 
 	debugState := false
 	if dbConfig != nil {
+		debugConfigMu.RLock()
 		debugState = dbConfig.Debug
+		debugConfigMu.RUnlock()
 	}
 
 	return &Query{

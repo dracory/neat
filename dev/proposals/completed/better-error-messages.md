@@ -38,8 +38,8 @@ Improve error messages with SQL context and debugging information while preservi
   - a normalized query shape
   - execution duration in milliseconds
   - a compact stack trace
-- Query shapes normalize whitespace, strip SQL comments, replace string/numeric/dollar-quoted literals with `?`, preserve quoted identifiers and positional placeholders such as `$1` and `:1`, and cap very long shapes
-- Query failure handling is wired through the primary terminal execution paths, including reads, aggregates, writes, raw `Exec`, pagination, chunking, cursors, `InsertGetId`, and eager relation loading
+- Query shapes normalize whitespace, strip SQL comments, replace string/numeric/dollar-quoted literals with `?`, preserve positional placeholders such as `$1` and `:1`, preserve quoted identifiers only where identifier quoting is unambiguous for the dialect, and cap very long shapes
+- Query failure handling is wired through the primary terminal execution paths, including reads, aggregates, writes, raw `Exec`, pagination, chunking, cursors, `InsertGetId`, eager relation loading, and row scan/iteration failures after successful query execution
 - Regression coverage in `database/query/query_error_context_test.go` verifies failure-path timing, debug query shape/duration/stack traces, production redaction, logger output, and context cancellation preservation
 
 ## Security Boundary
@@ -71,7 +71,7 @@ err := q.First(&user)
 
 - `failQuery()` in `database/query/query_helpers.go` centralizes failure logging, timing, debug enrichment, and production sanitization
 - `queryError` implements `Unwrap()` and exposes `QueryShape()`, `DurationMs()`, and `StackTrace()` methods for programmatic inspection
-- `normalizeQueryShape()` provides conservative SQL shape normalization without a dialect-specific parser
+- `normalizeQueryShape()` provides conservative SQL shape normalization without a dialect-specific parser; dialect information is only used to decide whether double-quoted text can safely be treated as an identifier
 - `captureStackTrace()` uses `runtime.Callers`/`runtime.CallersFrames` and is only attached in debug mode
 - `sanitizeErrorInternal()` prevents duplicate debug logging: query execution failures emit the purpose-built failed-query entry, while other sanitized errors keep the existing generic debug entry
 

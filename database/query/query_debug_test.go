@@ -199,6 +199,33 @@ func TestIsDebugThreadSafety(t *testing.T) {
 	}
 }
 
+func TestConcurrentDebugAcrossQueriesSharingConfig(t *testing.T) {
+	cfg := &db.DBConfig{Debug: false}
+	q1 := &Query{dbConfig: cfg}
+	q2 := &Query{dbConfig: cfg}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			q1.EnableDebug()
+			_ = q1.IsDebug()
+		}()
+		go func() {
+			defer wg.Done()
+			q2.DisableDebug()
+			_ = q2.IsDebug()
+		}()
+		go func() {
+			defer wg.Done()
+			_ = q1.Clone()
+			_ = q2.Clone()
+		}()
+	}
+	wg.Wait()
+}
+
 func TestConcurrentEnableDisable(t *testing.T) {
 	q := &Query{
 		dbConfig: &db.DBConfig{Debug: false},

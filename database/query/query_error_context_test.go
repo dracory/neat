@@ -79,12 +79,24 @@ func TestNormalizeQueryShapeRemovesLiteralsAndComments(t *testing.T) {
 		t.Errorf("normalized query shape should remove hash comments, got: %s", hashCommentShape)
 	}
 
-	identifierShape := normalizeQueryShape("SELECT \"name\" FROM \"users\" WHERE \"age\" = 42")
+	identifierShape := normalizeQueryShapeForDialect("SELECT \"name\" FROM \"users\" WHERE \"age\" = 42", "postgres")
 	if !strings.Contains(identifierShape, "\"users\"") || !strings.Contains(identifierShape, "\"age\"") {
 		t.Errorf("normalized query shape should preserve quoted identifiers, got: %s", identifierShape)
 	}
 	if strings.Contains(identifierShape, "42") {
 		t.Errorf("normalized query shape should still remove numeric literals, got: %s", identifierShape)
+	}
+
+	for _, dialect := range []string{"mysql", "sqlite", "turso"} {
+		doubleQuoted := normalizeQueryShapeForDialect("SELECT * FROM users WHERE password = \"secret\"", dialect)
+		if strings.Contains(doubleQuoted, "secret") {
+			t.Errorf("normalized %s query shape leaked double-quoted literal: %s", dialect, doubleQuoted)
+		}
+	}
+
+	unterminatedDollarQuoted := normalizeQueryShape("SELECT * FROM users WHERE note = $$secret")
+	if strings.Contains(unterminatedDollarQuoted, "secret") {
+		t.Errorf("normalized query shape leaked unterminated dollar-quoted literal: %s", unterminatedDollarQuoted)
 	}
 }
 
@@ -188,6 +200,61 @@ func TestProductionFailedQueryErrorDoesNotContainDebugContext(t *testing.T) {
 	}
 	if len(q.GetQueryLog()) != 1 {
 		t.Errorf("expected failed query to be captured in query log, got %d entries", len(q.GetQueryLog()))
+	}
+}
+
+func TestProductionScanFailureIsRedactedWithoutDuplicateQueryLog(t *testing.T) {
+	logger := &queryErrorCaptureLogger{}
+	q := openErrorContextTestQuery(t, logger)
+	q.EnableQueryLog()
+
+	query := q.Raw("SELECT 'secret-value' AS value").(*Query)
+	var dest struct {
+		Value int `db:"value"`
+	}
+	err := query.First(&dest)
+	if err == nil {
+		t.Fatal("expected scan error")
+	}
+	if err.Error() != "database operation failed" {
+		t.Errorf("expected production scan error to be redacted, got: %s", err.Error())
+	}
+	if strings.Contains(err.Error(), "secret-value") {
+		t.Errorf("production scan error leaked row value: %s", err.Error())
+	}
+	if len(q.GetQueryLog()) != 1 {
+		t.Errorf("expected scan failure not to duplicate the query log entry, got %d entries", len(q.GetQueryLog()))
+	}
+	if len(logger.errorMessages()) != 0 {
+		t.Errorf("expected no debug failure logs in production mode, got: %v", logger.errorMessages())
+	}
+}
+
+func TestDebugScanFailureContainsQueryContext(t *testing.T) {
+	logger := &queryErrorCaptureLogger{}
+	q := openErrorContextTestQuery(t, logger)
+	q.EnableDebug()
+	q.EnableQueryLog()
+
+	query := q.Raw("SELECT 'secret-value' AS value").(*Query)
+	var dest struct {
+		Value int `db:"value"`
+	}
+	err := query.First(&dest)
+	if err == nil {
+		t.Fatal("expected scan error")
+	}
+	errText := err.Error()
+	for _, expected := range []string{"query shape:", "duration:", "stack trace:", "SELECT ? AS value", "(*Query).First"} {
+		if !strings.Contains(errText, expected) {
+			t.Errorf("debug scan error should contain %q, got:\n%s", expected, errText)
+		}
+	}
+	if len(q.GetQueryLog()) != 1 {
+		t.Errorf("expected scan failure not to duplicate the query log entry, got %d entries", len(q.GetQueryLog()))
+	}
+	if len(logger.errorMessages()) != 1 {
+		t.Errorf("expected one debug failure log, got: %v", logger.errorMessages())
 	}
 }
 
