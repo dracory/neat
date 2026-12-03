@@ -1,13 +1,23 @@
 package query
 
+import "sync"
+
+// debugConfigMu protects DBConfig.Debug while it is mutated at runtime.
+// DBConfig is shared by multiple Query instances, so the per-query debugMu
+// cannot protect that field on its own.
+var debugConfigMu sync.RWMutex
+
 // EnableDebug enables debug mode at runtime, allowing detailed SQL error messages.
 // This is thread-safe and can be called while the application is running.
 func (q *Query) EnableDebug() {
 	q.debugMu.Lock()
-	defer q.debugMu.Unlock()
 	q.debugState = true
+	q.debugMu.Unlock()
+
 	if q.dbConfig != nil {
+		debugConfigMu.Lock()
 		q.dbConfig.Debug = true
+		debugConfigMu.Unlock()
 	}
 }
 
@@ -15,10 +25,13 @@ func (q *Query) EnableDebug() {
 // This is thread-safe and can be called while the application is running.
 func (q *Query) DisableDebug() {
 	q.debugMu.Lock()
-	defer q.debugMu.Unlock()
 	q.debugState = false
+	q.debugMu.Unlock()
+
 	if q.dbConfig != nil {
+		debugConfigMu.Lock()
 		q.dbConfig.Debug = false
+		debugConfigMu.Unlock()
 	}
 }
 
@@ -26,12 +39,16 @@ func (q *Query) DisableDebug() {
 // This checks both the runtime debug state and the dbConfig.Debug setting.
 func (q *Query) IsDebug() bool {
 	q.debugMu.RLock()
-	defer q.debugMu.RUnlock()
-	if q.debugState {
+	debugState := q.debugState
+	q.debugMu.RUnlock()
+	if debugState {
 		return true
 	}
 	if q.dbConfig != nil {
-		return q.dbConfig.Debug
+		debugConfigMu.RLock()
+		configDebug := q.dbConfig.Debug
+		debugConfigMu.RUnlock()
+		return configDebug
 	}
 	return false
 }

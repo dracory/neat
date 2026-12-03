@@ -153,7 +153,7 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 	// Scan rows into slice
 	columns, err := rows.Columns()
 	if err != nil {
-		return fmt.Errorf("failed to get columns for has-many relation %s: %w", relation, err)
+		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for has-many relation %s: %w", relation, err))
 	}
 
 	slice := reflect.MakeSlice(field.Type(), 0, 0)
@@ -162,7 +162,7 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 		destValue := dest.Elem()
 		values := structScanDests(destValue, columns)
 		if err := rows.Scan(values...); err != nil {
-			return fmt.Errorf("failed to scan row for has-many relation %s: %w", relation, err)
+			return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for has-many relation %s: %w", relation, err))
 		}
 		copyScanResults(destValue, columns, values)
 
@@ -173,7 +173,7 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("error iterating has-many relation %s rows: %w", relation, err)
+		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating has-many relation %s rows: %w", relation, err))
 	}
 
 	field.Set(slice)
@@ -243,10 +243,13 @@ func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relatio
 	// Scan directly into dest without using scanRows to avoid relation loading
 	columns, err := rows.Columns()
 	if err != nil {
-		return fmt.Errorf("failed to get columns for has-one relation %s: %w", relation, err)
+		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for has-one relation %s: %w", relation, err))
 	}
 
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating has-one relation %s rows: %w", relation, err))
+		}
 		// No rows found, set field to nil
 		field.Set(reflect.Zero(field.Type()))
 		return nil
@@ -255,7 +258,7 @@ func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relatio
 	destValue := dest.Elem()
 	values := structScanDests(destValue, columns)
 	if err := rows.Scan(values...); err != nil {
-		return fmt.Errorf("failed to scan row for has-one relation %s: %w", relation, err)
+		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for has-one relation %s: %w", relation, err))
 	}
 	copyScanResults(destValue, columns, values)
 

@@ -38,7 +38,7 @@ func (q *Query) First(dest any) error {
 		q.logQuery(sql, args, start)
 		if err := q.scanRows(rows, dest); err != nil {
 			_ = rows.Close()
-			return err
+			return q.failQueryResults(sql, args, start, err)
 		}
 		_ = rows.Close()
 
@@ -69,7 +69,7 @@ func (q *Query) First(dest any) error {
 	q.logQuery(sql, args, start)
 	if err := q.scanRows(rows, dest); err != nil {
 		_ = rows.Close()
-		return err
+		return q.failQueryResults(sql, args, start, err)
 	}
 	_ = rows.Close()
 

@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -30,7 +32,7 @@ func (q *Query) logQuery(sql string, bindings []any, start time.Time) float64 {
 	// Slow-query warning
 	if q.dbConfig != nil && q.dbConfig.SlowThreshold > 0 && elapsed >= float64(q.dbConfig.SlowThreshold) {
 		if q.log != nil {
-			q.log.Warningf("[slow query %.1fms] %s [%d bindings redacted]", elapsed, normalizeQueryShape(sql), len(bindings))
+			q.log.Warningf("[slow query %.1fms] %s [%d bindings redacted]", elapsed, q.normalizeQueryShape(sql), len(bindings))
 		}
 	}
 	return elapsed
@@ -67,22 +69,46 @@ func (e *queryError) StackTrace() string { return e.stackTrace }
 // single failure entry with duration and query shape. Parameter values are
 // never included in the normalized shape.
 func (q *Query) failQuery(sql string, bindings []any, start time.Time, err error) error {
+	return q.failQueryInternal(sql, bindings, start, err, true, 4)
+}
+
+// failQueryAfterLog is like failQuery but does not append another query-log
+// entry. It is used for row-processing failures after the initial execution
+// has already been logged.
+func (q *Query) failQueryAfterLog(sql string, bindings []any, start time.Time, err error) error {
+	return q.failQueryInternal(sql, bindings, start, err, false, 4)
+}
+
+func (q *Query) failQueryAfterLogSkip(sql string, bindings []any, start time.Time, err error, stackSkip int) error {
+	return q.failQueryInternal(sql, bindings, start, err, false, stackSkip)
+}
+
+func (q *Query) failQueryInternal(sqlText string, bindings []any, start time.Time, err error, recordLog bool, stackSkip int) error {
 	if err == nil {
 		return nil
 	}
 
-	elapsed := q.logQuery(sql, bindings, start)
+	elapsed := float64(time.Since(start)) / float64(time.Millisecond)
+	if recordLog {
+		elapsed = q.logQuery(sqlText, bindings, start)
+	}
 	if !q.IsDebug() {
-		return q.sanitizeErrorInternal(err, false)
+		// failQuery is only used for database query failures, so production
+		// redaction does not depend on whether the driver happened to include
+		// a SQL-related keyword in its error text.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return &redactedError{inner: err}
 	}
 
-	shape := normalizeQueryShape(sql)
+	shape := q.normalizeQueryShape(sqlText)
 	inner := err
 	err = &queryError{
 		inner:      inner,
 		queryShape: shape,
 		durationMs: elapsed,
-		stackTrace: captureStackTrace(3),
+		stackTrace: captureStackTrace(stackSkip),
 	}
 	if q.log != nil {
 		q.log.Errorf("[failed query %.1fms] %s: %v", elapsed, shape, inner)
@@ -90,11 +116,67 @@ func (q *Query) failQuery(sql string, bindings []any, start time.Time, err error
 	return q.sanitizeErrorInternal(err, false)
 }
 
+// queryResultError marks errors produced while reading database rows. These
+// errors belong to the query execution path even though they occur after the
+// initial QueryContext call has succeeded.
+type queryResultError struct {
+	inner error
+}
+
+func (e *queryResultError) Error() string { return e.inner.Error() }
+func (e *queryResultError) Unwrap() error { return e.inner }
+
+func wrapQueryResultError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &queryResultError{inner: err}
+}
+
+func queryResultErrorf(format string, args ...any) error {
+	return wrapQueryResultError(fmt.Errorf(format, args...))
+}
+
+// failQueryResults sanitizes and enriches row-processing failures while
+// leaving caller/callback validation errors unchanged. sql.ErrNoRows is also
+// preserved because several higher-level APIs use it as a control-flow signal.
+func (q *Query) failQueryResults(sqlText string, bindings []any, start time.Time, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var resultErr *queryResultError
+	if !errors.As(err, &resultErr) {
+		return err
+	}
+	return q.failQueryAfterLogSkip(sqlText, bindings, start, fmt.Errorf("failed to process query results: %w", err), 5)
+}
+
 // normalizeQueryShape returns a compact representation of SQL with whitespace
 // collapsed and string, numeric, and dollar-quoted literals replaced by ?.
 // Comments are removed. The result is intended for diagnostics where parameter
-// values and inline literals must never appear.
+// values and inline literals must never appear. Without dialect information it
+// treats double-quoted text conservatively as a literal.
 func normalizeQueryShape(sqlText string) string {
+	return normalizeQueryShapeForDialect(sqlText, "")
+}
+
+// normalizeQueryShape normalizes SQL using the query's database dialect.
+func (q *Query) normalizeQueryShape(sqlText string) string {
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	return normalizeQueryShapeForDialect(sqlText, dialect)
+}
+
+func normalizeQueryShapeForDialect(sqlText, dialect string) string {
+	// Double-quoted text is unambiguously an identifier in these dialects.
+	// In MySQL and SQLite-family databases it can also be a string literal,
+	// so treating it as an identifier there can leak inline values.
+	preserveDoubleQuotedIdentifiers := dialect == "postgres" || dialect == "sqlserver" || dialect == "oracle"
 	const maxQueryShapeLength = 500
 
 	sqlText = strings.TrimSpace(sqlText)
@@ -171,9 +253,33 @@ func normalizeQueryShape(sqlText string) string {
 			continue
 		}
 
-		// Preserve quoted identifiers so the shape remains useful for debugging.
-		// SQL strings use single quotes in the generated queries; double quotes,
-		// backticks, and brackets are identifier quoting mechanisms.
+		// Replace double-quoted text in dialects where it can be a string
+		// literal. Doubled quotes and backslash escapes are consumed as part
+		// of the literal, including unterminated input.
+		if c == '"' && !preserveDoubleQuotedIdentifiers {
+			writeByte('?')
+			i++
+			for i < len(sqlText) {
+				if sqlText[i] == '\\' {
+					i += 2
+					continue
+				}
+				if sqlText[i] == '"' {
+					if i+1 < len(sqlText) && sqlText[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+
+		// Preserve quoted identifiers so the shape remains useful for debugging
+		// in dialects where their quoting is unambiguous. Backticks and brackets
+		// are identifier quoting mechanisms in the supported dialects.
 		if c == '"' || c == '`' || c == '[' {
 			end := c
 			if c == '[' {
@@ -222,6 +328,11 @@ func normalizeQueryShape(sqlText string) string {
 					i = j + 1 + end + len(tag)
 					continue
 				}
+				// An unterminated dollar-quoted string is invalid SQL, but fail
+				// closed rather than copying its contents into diagnostics.
+				writeByte('?')
+				i = len(sqlText)
+				continue
 			}
 		}
 

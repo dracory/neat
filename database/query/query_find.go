@@ -37,7 +37,7 @@ func (q *Query) Find(dest any, conds ...any) error {
 		}
 		defer func() { _ = rows.Close() }()
 		clone.logQuery(sql, args, start)
-		return clone.scanRows(rows, dest)
+		return clone.failQueryResults(sql, args, start, clone.scanRows(rows, dest))
 	}
 
 	dbConn, err := clone.ReadDB()
@@ -51,7 +51,7 @@ func (q *Query) Find(dest any, conds ...any) error {
 	}
 	defer func() { _ = rows.Close() }()
 	clone.logQuery(sql, args, start)
-	return clone.scanRows(rows, dest)
+	return clone.failQueryResults(sql, args, start, clone.scanRows(rows, dest))
 }
 
 // FindOrFail retrieves records matching the given conditions or returns an error if not found.

@@ -52,7 +52,7 @@ func (q *Query) Cursor() (chan orm.Cursor, error) {
 		for rows.Next() {
 			columns, err := rows.Columns()
 			if err != nil {
-				cursorChan <- &cursorWrapper{err: fmt.Errorf("failed to get columns: %w", err)}
+				cursorChan <- &cursorWrapper{err: q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get cursor columns: %w", err))}
 				return
 			}
 
@@ -63,7 +63,7 @@ func (q *Query) Cursor() (chan orm.Cursor, error) {
 			}
 
 			if err := rows.Scan(valuePtrs...); err != nil {
-				cursorChan <- &cursorWrapper{err: fmt.Errorf("failed to scan row: %w", err)}
+				cursorChan <- &cursorWrapper{err: q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan cursor row: %w", err))}
 				return
 			}
 
@@ -84,7 +84,7 @@ func (q *Query) Cursor() (chan orm.Cursor, error) {
 
 		// Check for errors after iteration completes
 		if err := rows.Err(); err != nil {
-			cursorChan <- &cursorWrapper{err: fmt.Errorf("row iteration error: %w", err)}
+			cursorChan <- &cursorWrapper{err: q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("cursor row iteration error: %w", err))}
 		}
 	}()
 

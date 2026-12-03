@@ -346,7 +346,7 @@ func (q *Query) Pluck(column string, dest any) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.pluckRows(rows, dest)
+		return q.failQueryResults(sql, args, start, q.pluckRows(rows, dest))
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -361,7 +361,7 @@ func (q *Query) Pluck(column string, dest any) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.pluckRows(rows, dest)
+	return q.failQueryResults(sql, args, start, q.pluckRows(rows, dest))
 }
 
 // Value retrieves a single column's value from the first result.
@@ -425,7 +425,10 @@ func (q *Query) pluckRows(rows *sql.Rows, dest any) error {
 	// Handle slice destination
 	if destValue.Kind() == reflect.Slice {
 		elemType := destValue.Type().Elem()
-		columns, _ := rows.Columns()
+		columns, err := rows.Columns()
+		if err != nil {
+			return queryResultErrorf("failed to get columns: %w", err)
+		}
 
 		for rows.Next() {
 			// Create new element
@@ -440,7 +443,7 @@ func (q *Query) pluckRows(rows *sql.Rows, dest any) error {
 					ptrs[i] = &values[i]
 				}
 				if err := rows.Scan(ptrs...); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 				m := reflect.MakeMap(elemType)
 				keyType := elemType.Key()
@@ -458,7 +461,7 @@ func (q *Query) pluckRows(rows *sql.Rows, dest any) error {
 				elem.Set(m)
 			} else {
 				if err := rows.Scan(elem.Addr().Interface()); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 			}
 
@@ -466,7 +469,7 @@ func (q *Query) pluckRows(rows *sql.Rows, dest any) error {
 			destValue.Set(reflect.Append(destValue, elem))
 		}
 
-		return rows.Err()
+		return wrapQueryResultError(rows.Err())
 	}
 
 	return fmt.Errorf("unsupported destination type for PLUCK: %T", dest)

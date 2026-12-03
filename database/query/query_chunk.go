@@ -26,7 +26,7 @@ func (q *Query) Chunk(size int, callback any) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.chunkRows(rows, size, callback)
+		return q.failQueryResults(sql, args, start, q.chunkRows(rows, size, callback))
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -41,5 +41,5 @@ func (q *Query) Chunk(size int, callback any) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.chunkRows(rows, size, callback)
+	return q.failQueryResults(sql, args, start, q.chunkRows(rows, size, callback))
 }

@@ -45,7 +45,7 @@ func (q *Query) Paginate(page, limit int, dest any, total *int64) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.scanRows(rows, dest)
+		return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -60,5 +60,5 @@ func (q *Query) Paginate(page, limit int, dest any, total *int64) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.scanRows(rows, dest)
+	return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
 }

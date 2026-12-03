@@ -32,7 +32,7 @@ func (q *Query) Scan(dest any) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.scanRows(rows, dest)
+		return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -47,7 +47,7 @@ func (q *Query) Scan(dest any) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.scanRows(rows, dest)
+	return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
 }
 
 // scanRows scans database rows into the destination.
@@ -68,7 +68,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 
 		columns, err := rows.Columns()
 		if err != nil {
-			return fmt.Errorf("failed to get columns: %w", err)
+			return queryResultErrorf("failed to get columns: %w", err)
 		}
 
 		values := make([]any, len(columns))
@@ -77,7 +77,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 			ptrs[i] = &values[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return fmt.Errorf("failed to scan row: %w", err)
+			return queryResultErrorf("failed to scan row: %w", err)
 		}
 
 		m := make(map[string]any, len(columns))
@@ -86,7 +86,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 		}
 		destValue.Set(reflect.ValueOf(m))
 
-		return rows.Err()
+		return wrapQueryResultError(rows.Err())
 	}
 
 	// Handle slice destination
@@ -96,7 +96,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 
 		columns, err := rows.Columns()
 		if err != nil {
-			return fmt.Errorf("failed to get columns: %w", err)
+			return queryResultErrorf("failed to get columns: %w", err)
 		}
 
 		for rows.Next() {
@@ -114,7 +114,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 					ptrs[i] = &values[i]
 				}
 				if err := rows.Scan(ptrs...); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 				m := make(map[string]any, len(columns))
 				for i, col := range columns {
@@ -128,7 +128,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 					ptrs[i] = &values[i]
 				}
 				if err := rows.Scan(ptrs...); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 				m := reflect.MakeMap(elemType)
 				keyType := elemType.Key()
@@ -147,13 +147,13 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 			} else if elem.Kind() == reflect.Struct {
 				values = structScanDests(elem, columns)
 				if err := rows.Scan(values...); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 				copyScanResults(elem, columns, values)
 			} else {
 				// Scalar slice element (e.g. []string, []int)
 				if err := rows.Scan(elem.Addr().Interface()); err != nil {
-					return fmt.Errorf("failed to scan row: %w", err)
+					return queryResultErrorf("failed to scan row: %w", err)
 				}
 			}
 
@@ -164,7 +164,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 			destValue.Set(reflect.Append(destValue, elem))
 		}
 
-		return rows.Err()
+		return wrapQueryResultError(rows.Err())
 	}
 
 	// Handle single struct destination
@@ -175,19 +175,19 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 
 		columns, err := rows.Columns()
 		if err != nil {
-			return fmt.Errorf("failed to get columns: %w", err)
+			return queryResultErrorf("failed to get columns: %w", err)
 		}
 
 		values := structScanDests(destValue, columns)
 		if err := rows.Scan(values...); err != nil {
-			return fmt.Errorf("failed to scan row: %w", err)
+			return queryResultErrorf("failed to scan row: %w", err)
 		}
 		copyScanResults(destValue, columns, values)
 
 		// Note: Relations are loaded after rows are closed to avoid SQLite deadlock
 		// This is handled by the calling methods (First, Get, etc.)
 
-		return rows.Err()
+		return wrapQueryResultError(rows.Err())
 	}
 
 	// Handle single map destination (*map[string]any)
@@ -198,7 +198,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 
 		columns, err := rows.Columns()
 		if err != nil {
-			return fmt.Errorf("failed to get columns: %w", err)
+			return queryResultErrorf("failed to get columns: %w", err)
 		}
 
 		values := make([]any, len(columns))
@@ -207,7 +207,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 			ptrs[i] = &values[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return fmt.Errorf("failed to scan row: %w", err)
+			return queryResultErrorf("failed to scan row: %w", err)
 		}
 
 		m := make(map[string]any, len(columns))
@@ -216,7 +216,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 		}
 		destValue.Set(reflect.ValueOf(m))
 
-		return rows.Err()
+		return wrapQueryResultError(rows.Err())
 	}
 
 	return fmt.Errorf("unsupported destination type: %T", dest)
@@ -259,7 +259,7 @@ func (q *Query) chunkRows(rows *sql.Rows, size int, callback any) error {
 
 	columns, err := rows.Columns()
 	if err != nil {
-		return fmt.Errorf("failed to get columns: %w", err)
+		return queryResultErrorf("failed to get columns: %w", err)
 	}
 
 	// Process rows in chunks
@@ -284,7 +284,7 @@ func (q *Query) chunkRows(rows *sql.Rows, size int, callback any) error {
 			}
 			values := structScanDests(scanElem, columns)
 			if err := rows.Scan(values...); err != nil {
-				return fmt.Errorf("failed to scan row into struct: %w", err)
+				return queryResultErrorf("failed to scan row into struct: %w", err)
 			}
 			copyScanResults(scanElem, columns, values)
 		} else if realElemType.Kind() == reflect.Map {
@@ -295,7 +295,7 @@ func (q *Query) chunkRows(rows *sql.Rows, size int, callback any) error {
 				valuePtrs[i] = &values[i]
 			}
 			if err := rows.Scan(valuePtrs...); err != nil {
-				return fmt.Errorf("failed to scan row into map: %w", err)
+				return queryResultErrorf("failed to scan row into map: %w", err)
 			}
 			m := reflect.MakeMap(realElemType)
 			keyType := realElemType.Key()
@@ -324,7 +324,7 @@ func (q *Query) chunkRows(rows *sql.Rows, size int, callback any) error {
 				scanDest = elem.Addr()
 			}
 			if err := rows.Scan(scanDest.Interface()); err != nil {
-				return fmt.Errorf("failed to scan row into scalar: %w", err)
+				return queryResultErrorf("failed to scan row into scalar: %w", err)
 			}
 		}
 
@@ -352,5 +352,5 @@ func (q *Query) chunkRows(rows *sql.Rows, size int, callback any) error {
 		}
 	}
 
-	return rows.Err()
+	return wrapQueryResultError(rows.Err())
 }
