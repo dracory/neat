@@ -14,8 +14,7 @@ func (q *Query) Select(query any, args ...any) orm.Query {
 
 	if fn, ok := query.(func(orm.Query) orm.Query); ok {
 		subQuery := fn(q.newQuery())
-		builder := NewBuilder(subQuery.(*Query))
-		subSQL, subArgs := builder.BuildSelect()
+		subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
 		if len(args) > 0 {
 			alias := fmt.Sprintf("%v", args[0])
 			if !isTableIdentifier(alias) {
@@ -77,11 +76,7 @@ func (q *Query) Select(query any, args ...any) orm.Query {
 
 			if fn, ok := arg.(func(orm.Query) orm.Query); ok {
 				subQuery := fn(q.Clone().(*Query))
-				originalDriver := subQuery.(*Query).driver
-				subQuery.(*Query).driver = nil
-				builder := NewBuilder(subQuery.(*Query))
-				subSQL, subArgs := builder.BuildSelect()
-				subQuery.(*Query).driver = originalDriver
+				subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
 
 				subSQLExpr := fmt.Sprintf("(%s)", subSQL)
 				if hasPlaceholder {
@@ -357,13 +352,7 @@ func (q *Query) Having(query any, args ...any) orm.Query {
 	for _, arg := range args {
 		if fn, ok := arg.(func(orm.Query) orm.Query); ok {
 			subQuery := fn(q.Clone().(*Query))
-			// Temporarily remove driver to build subquery with ? placeholders
-			originalDriver := subQuery.(*Query).driver
-			subQuery.(*Query).driver = nil
-			builder := NewBuilder(subQuery.(*Query))
-			subSQL, subArgs := builder.BuildSelect()
-			// Restore driver
-			subQuery.(*Query).driver = originalDriver
+			subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
 			if strings.Contains(queryStr, "?") {
 				queryStr = strings.Replace(queryStr, "?", fmt.Sprintf("(%s)", subSQL), 1)
 			} else {

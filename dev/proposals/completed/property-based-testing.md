@@ -1,0 +1,45 @@
+# Property-Based Testing
+
+**Date**: June 1, 2026
+**Last Reviewed**: December 22, 2026
+**Status**: Completed
+**Priority**: Medium
+**Impact**: Medium
+**Effort**: Medium
+**ROI**: Medium
+
+## Description
+
+Add property-based tests for query builder.
+
+## Rationale
+
+- Catches edge cases
+- Validates query correctness
+- Prevents SQL injection
+
+## Proposed Tests
+
+- Query builder commutativity
+- WHERE clause associativity
+- JOIN order independence
+- Parameter binding correctness
+
+## Implementation Details
+
+- Use `quicktest` or `gopter`
+- Property definitions for query operations
+- Fuzz testing for SQL injection
+
+## Implemented
+
+- `database/query/builder_property_test.go` adds gopter properties for orthogonal query-builder call commutativity, WHERE commutativity and associativity, INNER JOIN order independence, and parameter binding order/count across SQLite, MySQL, PostgreSQL, SQL Server, and Oracle placeholder styles. INNER JOINs are covered because outer JOIN order is semantically significant.
+- `FuzzWhereSingleValueBinding` adds Go fuzz coverage for injection-shaped single-value WHERE inputs and verifies values remain bound rather than interpolated.
+- `database/query/builder_placeholder.go` adds lexical placeholder replacement that skips question marks inside quoted literals, quoted identifiers, comments, and PostgreSQL dollar-quoted strings.
+- Fixed PostgreSQL SELECT placeholder numbering so WHERE placeholders continue after SELECT, FROM, and JOIN bindings instead of restarting at `$1`.
+- Nested SELECT subqueries now compile through a dialect-preserving question-mark placeholder adapter so PostgreSQL numbering remains sequential across subquery boundaries.
+- `database/query/builder_placeholder_test.go` covers placeholder replacement edge cases, the PostgreSQL quoted-literal regression, and nested-subquery renumbering.
+
+## References
+
+- Extracted from `dev/proposals/feature-requests.md` (item #11)

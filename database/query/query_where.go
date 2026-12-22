@@ -233,7 +233,7 @@ func (q *Query) OrWhereColumn(first, operator, second string) orm.Query {
 func (q *Query) WhereExists(callback func(orm.Query) orm.Query) orm.Query {
 	subQ := q.Clone().(*Query)
 	subQ = callback(subQ).(*Query)
-	subSQL, subArgs := NewBuilder(subQ).BuildSelect()
+	subSQL, subArgs := buildEmbeddedSelect(subQ)
 	q.wheres = append(q.wheres, whereClause{_type: "and", query: fmt.Sprintf("EXISTS (%s)", subSQL), args: subArgs})
 	return q
 }

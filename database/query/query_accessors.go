@@ -59,8 +59,7 @@ func (q *Query) Table(name string, args ...any) orm.Query {
 		for _, arg := range args {
 			if fn, ok := arg.(func(orm.Query) orm.Query); ok {
 				subQuery := fn(q.newQuery())
-				builder := NewBuilder(subQuery.(*Query))
-				subSQL, subArgs := builder.BuildSelect()
+				subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
 				q.table = strings.Replace(q.table, "?", fmt.Sprintf("(%s)", subSQL), 1)
 				q.tableArgs = append(q.tableArgs, subArgs...)
 			} else {

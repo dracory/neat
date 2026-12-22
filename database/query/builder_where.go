@@ -94,13 +94,10 @@ func (b *Builder) buildWheres() (string, []any) {
 			}
 		}
 
-		// Replace remaining placeholders with dialect-specific ones
-		// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-		placeholderCount := strings.Count(clauseQuery, "?")
-		for i := 0; i < placeholderCount; i++ {
-			clauseQuery = strings.Replace(clauseQuery, "?", placeholderFunc(placeholderIndex), 1)
-			placeholderIndex++
-		}
+		// Replace remaining placeholders with dialect-specific ones.
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex)
+		clauseQuery = replacedQuery
+		placeholderIndex = nextPlaceholderIndex
 
 		// Quote identifiers in the WHERE clause
 		clauseQuery = b.quoteWhereIdentifiers(clauseQuery)
@@ -144,13 +141,10 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 			}
 		}
 
-		// Replace remaining placeholders with dialect-specific ones
-		// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-		placeholderCount := strings.Count(clauseQuery, "?")
-		for i := 0; i < placeholderCount; i++ {
-			clauseQuery = strings.Replace(clauseQuery, "?", placeholderFunc(placeholderIndex), 1)
-			placeholderIndex++
-		}
+		// Replace remaining placeholders with dialect-specific ones.
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex)
+		clauseQuery = replacedQuery
+		placeholderIndex = nextPlaceholderIndex
 
 		// Quote identifiers in the WHERE clause
 		clauseQuery = b.quoteWhereIdentifiers(clauseQuery)
