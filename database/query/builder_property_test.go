@@ -97,7 +97,7 @@ func queryPropertyIDs(db *sql.DB, sqlText string, args []any) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []int
 	for rows.Next() {
@@ -324,7 +324,7 @@ func queryJoinPropertyRows(db *sql.DB, sqlText string, args []any) ([][3]int, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result [][3]int
 	for rows.Next() {
