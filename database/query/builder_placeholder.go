@@ -1,6 +1,7 @@
 package query
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -37,9 +38,11 @@ func scanDialect(q *Query) string {
 // replaceQuestionMarkPlaceholders replaces question-mark placeholders with
 // dialect-specific placeholders while skipping question marks inside string
 // literals, quoted identifiers, comments, and dialect-specific quoted forms.
-// It returns the rewritten SQL and the next placeholder index.
-func replaceQuestionMarkPlaceholders(sqlText string, placeholderFunc func(int) string, startIndex int, dialect string) (string, int) {
-	positions := findQuestionMarkPlaceholders(sqlText, dialect)
+// It returns the rewritten SQL and the next placeholder index. When supplied,
+// expectedBinds is the number of arguments the caller expects the SQL fragment
+// to bind; PostgreSQL uses that arity to distinguish JSON operators from binds.
+func replaceQuestionMarkPlaceholders(sqlText string, placeholderFunc func(int) string, startIndex int, dialect string, expectedBinds ...int) (string, int) {
+	positions := findQuestionMarkPlaceholders(sqlText, dialect, expectedBinds...)
 	if len(positions) == 0 {
 		return sqlText, startIndex
 	}
@@ -60,7 +63,11 @@ func replaceQuestionMarkPlaceholders(sqlText string, placeholderFunc func(int) s
 // outside quoted text and comments. The dialect controls square-bracket
 // identifiers, nested comments, Oracle alternative quoting, and PostgreSQL
 // dollar quoting.
-func findQuestionMarkPlaceholders(sqlText, dialect string) []int {
+func findQuestionMarkPlaceholders(sqlText, dialect string, expectedBinds ...int) []int {
+	if dialect == "postgres" {
+		return findPostgresQuestionMarkPlaceholders(sqlText, expectedBinds...)
+	}
+
 	var positions []int
 	for i := 0; i < len(sqlText); {
 		if isLineCommentStart(sqlText, i) {
@@ -81,17 +88,9 @@ func findQuestionMarkPlaceholders(sqlText, dialect string) []int {
 			i = skipQuotedSQL(sqlText, i, dialect)
 			continue
 		}
-		if dialect == "postgres" && sqlText[i] == '$' {
-			if tag, ok := dollarQuoteTagAt(sqlText, i); ok {
-				i = skipDollarQuotedSQL(sqlText, i, tag)
-				continue
-			}
-		}
 
 		if sqlText[i] == '?' {
-			if dialect != "postgres" || !isPostgresJSONQuestionOperator(sqlText, i) {
-				positions = append(positions, i)
-			}
+			positions = append(positions, i)
 		}
 		i++
 	}
@@ -177,68 +176,336 @@ func skipQuotedSQL(sqlText string, start int, dialect string) int {
 	return len(sqlText)
 }
 
+type postgresSQLTokenKind int
+
+const (
+	postgresTokenOperator postgresSQLTokenKind = iota
+	postgresTokenIdentifier
+	postgresTokenNumber
+	postgresTokenString
+	postgresTokenQuotedIdentifier
+	postgresTokenDollarString
+	postgresTokenQuestion
+	postgresTokenPunctuation
+)
+
+type postgresSQLToken struct {
+	kind  postgresSQLTokenKind
+	start int
+	end   int
+	text  string
+}
+
+type postgresQuestionMark struct {
+	position int
+	score    int
+}
+
 // PostgreSQL uses bare ? as a JSONB key-existence operator, while this builder
-// also uses ? as its bind-marker convention. Since the template syntax is
-// ambiguous, question marks are preserved as JSON operators only when their
-// surrounding tokens form a conservative, unambiguous infix expression.
-func isPostgresJSONQuestionOperator(sqlText string, position int) bool {
-	hasLeftOperand := isPostgresOperandEnd(sqlText, position)
-	if position+1 < len(sqlText) && (sqlText[position+1] == '|' || sqlText[position+1] == '&') {
-		return hasLeftOperand && isPostgresOperandStart(sqlText, position+2)
+// also uses ? as its bind-marker convention. The builder knows how many values
+// a clause must bind, so use that arity as the primary disambiguator and use
+// significant-token shape only to choose which question marks are operators.
+func findPostgresQuestionMarkPlaceholders(sqlText string, expectedBinds ...int) []int {
+	marks := analyzePostgresQuestionMarks(sqlText)
+	if len(marks) == 0 {
+		return nil
 	}
-	return hasLeftOperand && isPostgresOperandStart(sqlText, position+1)
+
+	if len(expectedBinds) == 0 {
+		positions := make([]int, 0, len(marks))
+		for _, mark := range marks {
+			if mark.score == 0 {
+				positions = append(positions, mark.position)
+			}
+		}
+		return positions
+	}
+
+	bindCount := expectedBinds[0]
+	if bindCount < 0 {
+		bindCount = 0
+	}
+	operatorCount := len(marks) - bindCount
+	if operatorCount <= 0 {
+		positions := make([]int, len(marks))
+		for i, mark := range marks {
+			positions[i] = mark.position
+		}
+		return positions
+	}
+	if operatorCount >= len(marks) {
+		return nil
+	}
+
+	operatorOrder := make([]int, len(marks))
+	for i := range marks {
+		operatorOrder[i] = i
+	}
+	sort.SliceStable(operatorOrder, func(i, j int) bool {
+		return marks[operatorOrder[i]].score > marks[operatorOrder[j]].score
+	})
+	operators := make(map[int]bool, operatorCount)
+	for i := 0; i < operatorCount; i++ {
+		operators[operatorOrder[i]] = true
+	}
+
+	positions := make([]int, 0, bindCount)
+	for i, mark := range marks {
+		if !operators[i] {
+			positions = append(positions, mark.position)
+		}
+	}
+	return positions
 }
 
-func isPostgresOperandEnd(sqlText string, position int) bool {
-	previous := position - 1
-	for previous >= 0 && isSQLSpace(sqlText[previous]) {
-		previous--
+func analyzePostgresQuestionMarks(sqlText string) []postgresQuestionMark {
+	tokens := tokenizePostgresSQL(sqlText)
+	marks := make([]postgresQuestionMark, 0)
+	for i, token := range tokens {
+		if token.kind != postgresTokenQuestion {
+			continue
+		}
+		marks = append(marks, postgresQuestionMark{
+			position: token.start,
+			score:    postgresQuestionOperatorScore(tokens, i),
+		})
 	}
-	if previous < 0 {
-		return false
+	return marks
+}
+
+func tokenizePostgresSQL(sqlText string) []postgresSQLToken {
+	tokens := make([]postgresSQLToken, 0, len(sqlText)/4+1)
+	for i := 0; i < len(sqlText); {
+		current := sqlText[i]
+		if isSQLSpace(current) {
+			i++
+			continue
+		}
+		if isLineCommentStart(sqlText, i) {
+			i = skipLineComment(sqlText, i)
+			continue
+		}
+		if isBlockCommentStart(sqlText, i) {
+			i = skipBlockComment(sqlText, i, "postgres")
+			continue
+		}
+		if current == '$' {
+			if tag, ok := dollarQuoteTagAt(sqlText, i); ok {
+				end := skipDollarQuotedSQL(sqlText, i, tag)
+				tokens = append(tokens, postgresSQLToken{kind: postgresTokenDollarString, start: i, end: end, text: sqlText[i:end]})
+				i = end
+				continue
+			}
+			if i+1 < len(sqlText) && sqlText[i+1] >= '0' && sqlText[i+1] <= '9' {
+				end := i + 2
+				for end < len(sqlText) && sqlText[end] >= '0' && sqlText[end] <= '9' {
+					end++
+				}
+				tokens = append(tokens, postgresSQLToken{kind: postgresTokenNumber, start: i, end: end, text: sqlText[i:end]})
+				i = end
+				continue
+			}
+		}
+		if isQuotedSQLOpen(current, "postgres") {
+			end := skipQuotedSQL(sqlText, i, "postgres")
+			kind := postgresTokenString
+			if current != '\'' {
+				kind = postgresTokenQuotedIdentifier
+			}
+			tokens = append(tokens, postgresSQLToken{kind: kind, start: i, end: end, text: sqlText[i:end]})
+			i = end
+			continue
+		}
+		if isPostgresIdentifierStartByte(current) {
+			end := i + 1
+			for end < len(sqlText) && isPostgresIdentifierByte(sqlText[end]) {
+				end++
+			}
+			tokens = append(tokens, postgresSQLToken{kind: postgresTokenIdentifier, start: i, end: end, text: strings.ToLower(sqlText[i:end])})
+			i = end
+			continue
+		}
+		if current >= '0' && current <= '9' {
+			end := i + 1
+			for end < len(sqlText) && sqlText[end] >= '0' && sqlText[end] <= '9' {
+				end++
+			}
+			tokens = append(tokens, postgresSQLToken{kind: postgresTokenNumber, start: i, end: end, text: sqlText[i:end]})
+			i = end
+			continue
+		}
+		if current == '?' {
+			end := i + 1
+			if end < len(sqlText) && (sqlText[end] == '|' || sqlText[end] == '&') {
+				end++
+			}
+			tokens = append(tokens, postgresSQLToken{kind: postgresTokenQuestion, start: i, end: end, text: sqlText[i:end]})
+			i = end
+			continue
+		}
+		if strings.ContainsRune("()[]{},.;", rune(current)) {
+			tokens = append(tokens, postgresSQLToken{kind: postgresTokenPunctuation, start: i, end: i + 1, text: sqlText[i : i+1]})
+			i++
+			continue
+		}
+
+		end := i + 1
+		for end < len(sqlText) && isPostgresOperatorByte(sqlText[end]) {
+			end++
+		}
+		tokens = append(tokens, postgresSQLToken{kind: postgresTokenOperator, start: i, end: end, text: sqlText[i:end]})
+		i = end
 	}
-	if sqlText[previous] == ')' || sqlText[previous] == ']' || sqlText[previous] == '\'' || sqlText[previous] == '"' {
-		return true
+	return tokens
+}
+
+func postgresQuestionOperatorScore(tokens []postgresSQLToken, index int) int {
+	if index == 0 || index+1 >= len(tokens) {
+		return 0
 	}
-	if !isPostgresIdentifierByte(sqlText[previous]) {
-		return false
+	if !postgresTokenIsOperandEnd(tokens, index-1) || !postgresTokenIsOperandStart(tokens, index+1) {
+		return 0
 	}
 
-	end := previous + 1
-	for previous >= 0 && isPostgresIdentifierByte(sqlText[previous]) {
-		previous--
+	if len(tokens[index].text) > 1 {
+		return 4
 	}
-	keyword := strings.ToLower(sqlText[previous+1 : end])
-	switch keyword {
-	case "all", "and", "array", "as", "asc", "between", "by", "case", "cast", "cross", "delete", "desc", "distinct", "else", "escape", "except", "exists", "fetch", "first", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "join", "left", "like", "limit", "next", "not", "offset", "on", "or", "order", "outer", "returning", "right", "row", "rows", "select", "set", "similar", "then", "time", "to", "union", "update", "using", "values", "when", "where", "zone":
-		return false
+
+	right := tokens[index+1]
+	switch right.kind {
+	case postgresTokenString, postgresTokenDollarString, postgresTokenNumber, postgresTokenQuestion:
+		return 3
+	case postgresTokenPunctuation:
+		if right.text == "(" {
+			return 3
+		}
+	case postgresTokenIdentifier:
+		if postgresTokenIsEscapeStringPrefix(tokens, index+1) {
+			return 3
+		}
+		return 2
+	}
+	return 1
+}
+
+func postgresTokenIsEscapeStringPrefix(tokens []postgresSQLToken, index int) bool {
+	return tokens[index].text == "e" &&
+		index+1 < len(tokens) &&
+		tokens[index+1].kind == postgresTokenString &&
+		tokens[index+1].start == tokens[index].end
+}
+
+func postgresTokenIsOperandEnd(tokens []postgresSQLToken, index int) bool {
+	token := tokens[index]
+	switch token.kind {
+	case postgresTokenNumber, postgresTokenString, postgresTokenQuotedIdentifier, postgresTokenDollarString:
+		return true
+	case postgresTokenPunctuation:
+		return token.text == ")" || token.text == "]"
+	case postgresTokenIdentifier:
+		if postgresTokenIsQualifiedIdentifier(tokens, index) || isPostgresValueEndKeyword(token.text) {
+			return true
+		}
+		return !isPostgresNonOperandEndKeyword(tokens, index)
 	default:
-		return true
+		return false
 	}
 }
 
-func isPostgresOperandStart(sqlText string, position int) bool {
-	for position < len(sqlText) && isSQLSpace(sqlText[position]) {
-		position++
-	}
-	if position >= len(sqlText) {
+func postgresTokenIsOperandStart(tokens []postgresSQLToken, index int) bool {
+	token := tokens[index]
+	switch token.kind {
+	case postgresTokenNumber, postgresTokenString, postgresTokenQuotedIdentifier, postgresTokenDollarString, postgresTokenQuestion:
+		return true
+	case postgresTokenPunctuation:
+		return token.text == "("
+	case postgresTokenOperator:
+		return token.text == "+" || token.text == "-"
+	case postgresTokenIdentifier:
+		if isPostgresExpressionStartKeyword(token.text) {
+			return true
+		}
+		return !isPostgresNonOperandStartKeyword(tokens, index)
+	default:
 		return false
 	}
+}
 
-	current := sqlText[position]
-	if current == '\'' || current == '(' || current == '$' || current == '?' || (current >= '0' && current <= '9') {
+func postgresTokenIsQualifiedIdentifier(tokens []postgresSQLToken, index int) bool {
+	return index >= 2 &&
+		tokens[index-1].kind == postgresTokenPunctuation &&
+		tokens[index-1].text == "." &&
+		(tokens[index-2].kind == postgresTokenIdentifier || tokens[index-2].kind == postgresTokenQuotedIdentifier)
+}
+
+func isPostgresValueEndKeyword(keyword string) bool {
+	switch keyword {
+	case "current_catalog", "current_date", "current_role", "current_schema", "current_time", "current_timestamp", "current_user", "end", "false", "localtime", "localtimestamp", "null", "session_user", "true", "user":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPostgresExpressionStartKeyword(keyword string) bool {
+	switch keyword {
+	case "array", "case", "cast", "exists", "false", "not", "null", "row", "true":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPostgresNonOperandEndKeyword(tokens []postgresSQLToken, index int) bool {
+	if isPostgresContextualClauseKeyword(tokens, index) {
 		return true
 	}
-	if !isPostgresIdentifierByte(current) {
+	switch tokens[index].text {
+	case "all", "and", "array", "as", "asc", "at", "between", "both", "by", "case", "cast", "collate", "cross", "delete", "desc", "distinct", "else", "escape", "except", "exists", "filter", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "not", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "row", "select", "set", "similar", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
+		return true
+	default:
 		return false
 	}
+}
 
-	end := position
-	for end < len(sqlText) && isPostgresIdentifierByte(sqlText[end]) {
-		end++
+func isPostgresNonOperandStartKeyword(tokens []postgresSQLToken, index int) bool {
+	if isPostgresContextualClauseKeyword(tokens, index) {
+		return true
 	}
-	switch strings.ToLower(sqlText[position:end]) {
-	case "array", "case", "cast", "exists", "false", "not", "null", "row", "true":
+	switch tokens[index].text {
+	case "all", "and", "any", "as", "asc", "at", "between", "both", "by", "collate", "cross", "delete", "desc", "distinct", "else", "end", "escape", "except", "fetch", "filter", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "into", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "select", "set", "similar", "some", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPostgresContextualClauseKeyword(tokens []postgresSQLToken, index int) bool {
+	switch tokens[index].text {
+	case "zone":
+		return index >= 2 && tokens[index-1].text == "time" && tokens[index-2].text == "at"
+	case "time":
+		return index >= 1 && tokens[index-1].text == "at"
+	case "first", "next":
+		return index >= 1 && tokens[index-1].text == "fetch"
+	case "rows":
+		previous := index - 1
+		if previous >= 0 && tokens[previous].kind == postgresTokenQuestion {
+			previous--
+		}
+		return previous >= 0 && (tokens[previous].text == "first" || tokens[previous].text == "next")
+	default:
+		return false
+	}
+}
+
+func isPostgresIdentifierStartByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isPostgresOperatorByte(c byte) bool {
+	switch c {
+	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '#', '%', '^', '&', '|', ':':
 		return true
 	default:
 		return false

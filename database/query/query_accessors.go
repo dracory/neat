@@ -59,7 +59,7 @@ func (q *Query) Table(name string, args ...any) orm.Query {
 	// placeholder inside one subquery is never mistaken for a later template
 	// slot.
 	if strings.Contains(name, "(") && strings.Contains(name, ")") && len(args) > 0 {
-		slots := findQuestionMarkPlaceholders(name, scanDialect(q))
+		slots := findQuestionMarkPlaceholders(name, scanDialect(q), len(args))
 		slotIndex := 0
 		lastCopied := 0
 		var rewritten strings.Builder

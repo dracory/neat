@@ -55,6 +55,12 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 		{name: "postgres time zone placeholder before bare alias", dialect: "postgres", input: "now() AT TIME ZONE ? tz", expected: "now() AT TIME ZONE $1 tz", nextIndex: 2},
 		{name: "postgres json any operator", dialect: "postgres", input: "data ?| ARRAY['active'] AND id = ?", expected: "data ?| ARRAY['active'] AND id = $1", nextIndex: 2},
 		{name: "postgres json all operator", dialect: "postgres", input: "data ?& ARRAY['active'] AND id = ?", expected: "data ?& ARRAY['active'] AND id = $1", nextIndex: 2},
+		{name: "postgres json any operator with bare array column", dialect: "postgres", input: "data ?| allowed_keys AND id = ?", expected: "data ?| allowed_keys AND id = $1", nextIndex: 2},
+		{name: "postgres json all operator with bare array column", dialect: "postgres", input: "data ?& allowed_keys AND id = ?", expected: "data ?& allowed_keys AND id = $1", nextIndex: 2},
+		{name: "postgres json operator with comments between tokens", dialect: "postgres", input: "data /* left */ ?| /* right */ allowed_keys AND id = ?", expected: "data /* left */ ?| /* right */ allowed_keys AND id = $1", nextIndex: 2},
+		{name: "postgres json operator with key column", dialect: "postgres", input: "data ? key_column AND id = ?", expected: "data ? key_column AND id = $1", nextIndex: 2},
+		{name: "postgres json operator with escaped key", dialect: "postgres", input: `data ? E'active' AND id = ?`, expected: `data ? E'active' AND id = $1`, nextIndex: 2},
+		{name: "postgres json operator with qualified keyword column", dialect: "postgres", input: "documents.zone ? 'active' AND id = ?", expected: "documents.zone ? 'active' AND id = $1", nextIndex: 2},
 		{name: "mysql backslash escaped apostrophe", dialect: "mysql", input: `note = 'it\'s ?' AND id = ?`, expected: `note = 'it\'s ?' AND id = $1`, nextIndex: 2},
 		{name: "turso bracket identifier", dialect: "turso", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
 		{name: "array bracket identifier", dialect: "array", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
@@ -66,7 +72,7 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 			if dialect == "" {
 				dialect = "postgres"
 			}
-			got, nextIndex := replaceQuestionMarkPlaceholders(tt.input, placeholder, 1, dialect)
+			got, nextIndex := replaceQuestionMarkPlaceholders(tt.input, placeholder, 1, dialect, tt.nextIndex-1)
 			if got != tt.expected {
 				t.Errorf("expected %q, got %q", tt.expected, got)
 			}
@@ -152,6 +158,42 @@ func TestDialectSpecificPlaceholderLexing(t *testing.T) {
 			wantFragment: "ARRAY[data ? 'active'] AS flags, CAST($1 AS integer) AS rank",
 		},
 		{
+			name:         "postgres json any operator with bare array column",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "data ?| allowed_keys AS any_key, CAST(? AS integer) AS rank",
+			wantFragment: "data ?| allowed_keys AS any_key, CAST($1 AS integer) AS rank",
+		},
+		{
+			name:         "postgres json all operator with bare array column",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "data ?& allowed_keys AS all_keys, CAST(? AS integer) AS rank",
+			wantFragment: "data ?& allowed_keys AS all_keys, CAST($1 AS integer) AS rank",
+		},
+		{
+			name:         "postgres json operator with comments between tokens",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "data /* left */ ?| /* right */ allowed_keys AS any_key, CAST(? AS integer) AS rank",
+			wantFragment: "data /* left */ ?| /* right */ allowed_keys AS any_key, CAST($1 AS integer) AS rank",
+		},
+		{
+			name:         "postgres json operator with key column",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "data ? key_column AS has_key, CAST(? AS integer) AS rank",
+			wantFragment: "data ? key_column AS has_key, CAST($1 AS integer) AS rank",
+		},
+		{
+			name:         "postgres json operator with escaped key",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "data ? E'active' AS has_key, CAST(? AS integer) AS rank",
+			wantFragment: "data ? E'active' AS has_key, CAST($1 AS integer) AS rank",
+		},
+		{
+			name:         "postgres json operator with qualified keyword column",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "documents.zone ? 'active' AS is_active, CAST(? AS integer) AS rank",
+			wantFragment: "documents.zone ? 'active' AS is_active, CAST($1 AS integer) AS rank",
+		},
+		{
 			name:         "postgres leading concatenation placeholder",
 			driver:       dbdriver.NewPostgreSQL(),
 			expression:   "?||' suffix' AS label",
@@ -201,6 +243,33 @@ func TestDialectSpecificPlaceholderLexing(t *testing.T) {
 			}
 			if len(args) != 1 || args[0] != 7 {
 				t.Fatalf("unexpected args: %#v", args)
+			}
+		})
+	}
+}
+
+func TestPostgresJSONOperatorsWithoutBindings(t *testing.T) {
+	expressions := []string{
+		"data ?| allowed_keys AS any_key",
+		"data ?& allowed_keys AS all_keys",
+		"data /* left */ ?| /* right */ allowed_keys AS any_key",
+		"data ? key_column AS has_key",
+		"data ? E'active' AS has_key",
+		"documents.zone ? 'active' AS is_active",
+	}
+
+	for _, expression := range expressions {
+		t.Run(expression, func(t *testing.T) {
+			q := NewQuery(context.Background(), nil, dbdriver.NewPostgreSQL(), "", nil, nil)
+			q.Table("users")
+			q.Select(expression)
+
+			sqlText, args := NewBuilder(q).BuildSelect()
+			if !strings.Contains(sqlText, expression) {
+				t.Fatalf("expected SQL to preserve %q, got %s", expression, sqlText)
+			}
+			if len(args) != 0 {
+				t.Fatalf("expected no bound arguments, got %#v", args)
 			}
 		})
 	}

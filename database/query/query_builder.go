@@ -349,7 +349,7 @@ func (q *Query) Group(name string) orm.Query {
 func (q *Query) Having(query any, args ...any) orm.Query {
 	queryStr := fmt.Sprintf("%v", query)
 	processedArgs := make([]any, 0, len(args))
-	slots := findQuestionMarkPlaceholders(queryStr, scanDialect(q))
+	slots := findQuestionMarkPlaceholders(queryStr, scanDialect(q), len(args))
 	slotIndex := 0
 	lastCopied := 0
 	var rewritten strings.Builder
