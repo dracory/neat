@@ -78,7 +78,7 @@ func findQuestionMarkPlaceholders(sqlText, dialect string) []int {
 			}
 		}
 		if isQuotedSQLOpen(sqlText[i], dialect) {
-			i = skipQuotedSQL(sqlText, i)
+			i = skipQuotedSQL(sqlText, i, dialect)
 			continue
 		}
 		if dialect == "postgres" && sqlText[i] == '$' {
@@ -89,7 +89,9 @@ func findQuestionMarkPlaceholders(sqlText, dialect string) []int {
 		}
 
 		if sqlText[i] == '?' {
-			positions = append(positions, i)
+			if dialect != "postgres" || !isPostgresJSONQuestionOperator(sqlText, i) {
+				positions = append(positions, i)
+			}
 		}
 		i++
 	}
@@ -139,17 +141,17 @@ func isQuotedSQLOpen(c byte, dialect string) bool {
 	if c == '\'' || c == '"' || c == '`' {
 		return true
 	}
-	return c == '[' && (dialect == "sqlserver" || dialect == "sqlite")
+	return c == '[' && (dialect == "sqlserver" || dialect == "sqlite" || dialect == "turso" || dialect == "array")
 }
 
-func skipQuotedSQL(sqlText string, start int) int {
+func skipQuotedSQL(sqlText string, start int, dialect string) int {
 	open := sqlText[start]
 	close := open
 	if open == '[' {
 		close = ']'
 	}
 
-	backslashEscapes := false
+	backslashEscapes := dialect == "mysql" && (open == '\'' || open == '"')
 	if open == '\'' && start > 0 && (sqlText[start-1] == 'E' || sqlText[start-1] == 'e') {
 		backslashEscapes = start == 1 || !isIdentifierByte(sqlText[start-2])
 	}
@@ -173,6 +175,78 @@ func skipQuotedSQL(sqlText string, start int) int {
 		}
 	}
 	return len(sqlText)
+}
+
+// PostgreSQL uses bare ? as a JSONB key-existence operator, while this builder
+// also uses ? as its bind-marker convention. A bare ? in unambiguous infix
+// operand position is an operator; ?| and ?& are lexed by PostgreSQL as
+// operators whenever written without intervening whitespace.
+func isPostgresJSONQuestionOperator(sqlText string, position int) bool {
+	if position+1 < len(sqlText) && (sqlText[position+1] == '|' || sqlText[position+1] == '&') {
+		return true
+	}
+	return isPostgresOperandEnd(sqlText, position) && isPostgresOperandStart(sqlText, position+1)
+}
+
+func isPostgresOperandEnd(sqlText string, position int) bool {
+	previous := position - 1
+	for previous >= 0 && isSQLSpace(sqlText[previous]) {
+		previous--
+	}
+	if previous < 0 {
+		return false
+	}
+	if sqlText[previous] == ')' || sqlText[previous] == ']' || sqlText[previous] == '\'' || sqlText[previous] == '"' {
+		return true
+	}
+	if !isPostgresIdentifierByte(sqlText[previous]) {
+		return false
+	}
+
+	end := previous + 1
+	for previous >= 0 && isPostgresIdentifierByte(sqlText[previous]) {
+		previous--
+	}
+	keyword := strings.ToLower(sqlText[previous+1 : end])
+	switch keyword {
+	case "all", "and", "array", "as", "asc", "between", "by", "case", "cast", "cross", "delete", "desc", "distinct", "else", "except", "exists", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "join", "left", "like", "limit", "not", "offset", "on", "or", "order", "outer", "returning", "right", "select", "set", "then", "union", "update", "using", "values", "when", "where":
+		return false
+	default:
+		return true
+	}
+}
+
+func isPostgresOperandStart(sqlText string, position int) bool {
+	for position < len(sqlText) && isSQLSpace(sqlText[position]) {
+		position++
+	}
+	if position >= len(sqlText) {
+		return false
+	}
+
+	current := sqlText[position]
+	if current == '\'' || current == '"' || current == '(' || current == '$' || current == '?' || current == '+' || current == '-' {
+		return true
+	}
+	if !isPostgresIdentifierByte(current) {
+		return false
+	}
+
+	end := position
+	for end < len(sqlText) && isPostgresIdentifierByte(sqlText[end]) {
+		end++
+	}
+	keyword := strings.ToLower(sqlText[position:end])
+	switch keyword {
+	case "all", "and", "any", "as", "asc", "between", "by", "cross", "delete", "desc", "distinct", "else", "end", "except", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "into", "is", "join", "left", "like", "limit", "offset", "on", "or", "order", "outer", "returning", "right", "select", "set", "some", "then", "union", "update", "using", "values", "when", "where":
+		return false
+	default:
+		return true
+	}
+}
+
+func isSQLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 // oracleQQuoteEnd recognizes Oracle's alternative q'[...]' string syntax,

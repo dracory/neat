@@ -43,6 +43,16 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 		{name: "sqlserver nested block comment", dialect: "sqlserver", input: "/* outer /* inner */ don't ? */ id = ?", expected: "/* outer /* inner */ don't ? */ id = $1", nextIndex: 2},
 		{name: "postgres dollar sign identifier", dialect: "postgres", input: "price$usd$ + ?", expected: "price$usd$ + $1", nextIndex: 2},
 		{name: "postgres repeated dollar sign identifier", dialect: "postgres", input: "price$$usd$$ + ?", expected: "price$$usd$$ + $1", nextIndex: 2},
+		{name: "postgres json operator in array", dialect: "postgres", input: "ARRAY[data ? 'active'] AS flags, CAST(? AS integer) AS rank", expected: "ARRAY[data ? 'active'] AS flags, CAST($1 AS integer) AS rank", nextIndex: 2},
+		{name: "postgres json operator after cast placeholder", dialect: "postgres", input: "?::jsonb ? 'active' AND id = ?", expected: "$1::jsonb ? 'active' AND id = $2", nextIndex: 3},
+		{name: "postgres json operator with identifier key", dialect: "postgres", input: "data ? key_column AND id = ?", expected: "data ? key_column AND id = $1", nextIndex: 2},
+		{name: "postgres json operator with placeholder key", dialect: "postgres", input: "data ? ? AND id = ?", expected: "data ? $1 AND id = $2", nextIndex: 3},
+		{name: "postgres placeholder with bare alias", dialect: "postgres", input: "SELECT ? value FROM data", expected: "SELECT $1 value FROM data", nextIndex: 2},
+		{name: "postgres json any operator", dialect: "postgres", input: "data ?| ARRAY['active'] AND id = ?", expected: "data ?| ARRAY['active'] AND id = $1", nextIndex: 2},
+		{name: "postgres json all operator", dialect: "postgres", input: "data ?& ARRAY['active'] AND id = ?", expected: "data ?& ARRAY['active'] AND id = $1", nextIndex: 2},
+		{name: "mysql backslash escaped apostrophe", dialect: "mysql", input: `note = 'it\'s ?' AND id = ?`, expected: `note = 'it\'s ?' AND id = $1`, nextIndex: 2},
+		{name: "turso bracket identifier", dialect: "turso", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
+		{name: "array bracket identifier", dialect: "array", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
 	}
 
 	for _, tt := range tests {
@@ -129,6 +139,12 @@ func TestDialectSpecificPlaceholderLexing(t *testing.T) {
 			driver:       dbdriver.NewPostgreSQL(),
 			expression:   "ARRAY[CAST(? AS integer)] AS ids",
 			wantFragment: "ARRAY[CAST($1 AS integer)]",
+		},
+		{
+			name:         "postgres json operator in array",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "ARRAY[data ? 'active'] AS flags, CAST(? AS integer) AS rank",
+			wantFragment: "ARRAY[data ? 'active'] AS flags, CAST($1 AS integer) AS rank",
 		},
 		{
 			name:         "oracle alternative quoted string",
@@ -233,5 +249,63 @@ func TestPostgresTableCallbacksAndScalarsRemainInTemplateOrder(t *testing.T) {
 	}
 	if len(args) != 3 || args[0] != 10 || args[1] != 15 || args[2] != 20 {
 		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestMySQLTableCallbackAfterBackslashEscapedApostrophe(t *testing.T) {
+	q := NewQuery(context.Background(), nil, dbdriver.NewMySQL(), "", nil, nil)
+	q.Table(`(SELECT 'it\'s ready' AS label, ? AS val) AS derived`, func(sub orm.Query) orm.Query {
+		return sub.Table("users").Select("MAX(id)")
+	})
+
+	sqlText, args := NewBuilder(q).BuildSelect()
+	if !strings.Contains(sqlText, "(SELECT MAX(id) FROM") || strings.Contains(sqlText, "? AS val") {
+		t.Fatalf("expected callback to replace its template slot, got %s", sqlText)
+	}
+	if len(args) != 0 {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestMySQLHavingCallbackAfterBackslashEscapedApostrophe(t *testing.T) {
+	q := NewQuery(context.Background(), nil, dbdriver.NewMySQL(), "", nil, nil)
+	q.Table("users")
+	q.Having(`'it\'s ready' != '' AND COUNT(id) IN ?`, func(sub orm.Query) orm.Query {
+		return sub.Table("users").Select("MAX(id)")
+	})
+
+	sqlText, args := NewBuilder(q).BuildSelect()
+	if !strings.Contains(sqlText, "COUNT(id) IN (SELECT MAX(id) FROM") {
+		t.Fatalf("expected HAVING callback to replace its template slot, got %s", sqlText)
+	}
+	if len(args) != 0 {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestSQLiteStyleTableCallbackAfterBracketIdentifierApostrophe(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver dbdriver.Driver
+	}{
+		{name: "turso", driver: dbdriver.NewTurso()},
+		{name: "array", driver: dbdriver.NewArray()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := NewQuery(context.Background(), nil, tt.driver, "", nil, nil)
+			q.Table(`(SELECT [Customer's Name], ? AS val FROM users) AS derived`, func(sub orm.Query) orm.Query {
+				return sub.Table("users").Select("MAX(id)")
+			})
+
+			sqlText, args := NewBuilder(q).BuildSelect()
+			if !strings.Contains(sqlText, "(SELECT MAX(id) FROM") || strings.Contains(sqlText, "? AS val") {
+				t.Fatalf("expected callback to replace its template slot, got %s", sqlText)
+			}
+			if len(args) != 0 {
+				t.Fatalf("unexpected args: %#v", args)
+			}
+		})
 	}
 }

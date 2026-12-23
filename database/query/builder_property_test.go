@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/dracory/neat/contracts/database/orm"
@@ -520,6 +519,7 @@ func FuzzWhereSingleValueBinding(f *testing.F) {
 		{"1=1 OR name", "x"},
 		{"name = ? UNION SELECT 1", "x"},
 		{"name\\", "x"},
+		{"A('\xf8') = ?", "0"},
 	}
 	for _, seed := range seeds {
 		f.Add(seed[0], seed[1])
@@ -551,8 +551,17 @@ func FuzzWhereSingleValueBinding(f *testing.F) {
 		if countQuestionMarkPlaceholders(sqlText) != 1 {
 			t.Fatalf("accepted condition %q compiled with %d placeholders instead of one: %s", whereQuery, countQuestionMarkPlaceholders(sqlText), sqlText)
 		}
-		if strings.ContainsAny(value, "';\\") && strings.Contains(sqlText, value) {
-			t.Fatalf("bound value %q was interpolated into SQL: %s", value, sqlText)
+
+		buildWithValue := func(probeValue string) string {
+			probe := NewQuery(context.Background(), nil, &FakeDriver{DialectName: "sqlite"}, "", nil, nil)
+			probe.Table("users")
+			probe.Where(whereQuery, probeValue)
+			probeSQL, _ := NewBuilder(probe).BuildSelect()
+			return probeSQL
+		}
+		probeSQL := buildWithValue("probe value one")
+		if probeSQL != buildWithValue("probe value two") || sqlText != probeSQL {
+			t.Fatalf("bound value %q changed compiled SQL: %s", value, sqlText)
 		}
 	})
 }

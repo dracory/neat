@@ -89,6 +89,29 @@ func shouldQuoteWhereColumn(colName string) bool {
 	return false
 }
 
+func indexASCIIFold(text, pattern string, start int) int {
+	for i := start; i+len(pattern) <= len(text); i++ {
+		matched := true
+		for j := 0; j < len(pattern); j++ {
+			if lowerASCIIByte(text[i+j]) != lowerASCIIByte(pattern[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func lowerASCIIByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
 // quoteWhereIdentifiers quotes column names in WHERE clauses.
 // It uses a conservative approach that only quotes valid column
 // references to avoid breaking complex expressions, function calls,
@@ -119,11 +142,10 @@ func (b *Builder) quoteWhereIdentifiers(query string) string {
 	for _, op := range operators {
 		start := 0
 		for {
-			idx := strings.Index(strings.ToUpper(query[start:]), strings.ToUpper(op))
+			idx := indexASCIIFold(query, op, start)
 			if idx == -1 {
 				break
 			}
-			idx += start
 
 			// Skip matches that overlap an already-claimed operator span
 			overlaps := false
