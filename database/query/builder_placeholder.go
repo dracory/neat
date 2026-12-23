@@ -178,14 +178,15 @@ func skipQuotedSQL(sqlText string, start int, dialect string) int {
 }
 
 // PostgreSQL uses bare ? as a JSONB key-existence operator, while this builder
-// also uses ? as its bind-marker convention. A bare ? in unambiguous infix
-// operand position is an operator; ?| and ?& are lexed by PostgreSQL as
-// operators whenever written without intervening whitespace.
+// also uses ? as its bind-marker convention. Since the template syntax is
+// ambiguous, question marks are preserved as JSON operators only when their
+// surrounding tokens form a conservative, unambiguous infix expression.
 func isPostgresJSONQuestionOperator(sqlText string, position int) bool {
+	hasLeftOperand := isPostgresOperandEnd(sqlText, position)
 	if position+1 < len(sqlText) && (sqlText[position+1] == '|' || sqlText[position+1] == '&') {
-		return true
+		return hasLeftOperand && isPostgresOperandStart(sqlText, position+2)
 	}
-	return isPostgresOperandEnd(sqlText, position) && isPostgresOperandStart(sqlText, position+1)
+	return hasLeftOperand && isPostgresOperandStart(sqlText, position+1)
 }
 
 func isPostgresOperandEnd(sqlText string, position int) bool {
@@ -209,7 +210,7 @@ func isPostgresOperandEnd(sqlText string, position int) bool {
 	}
 	keyword := strings.ToLower(sqlText[previous+1 : end])
 	switch keyword {
-	case "all", "and", "array", "as", "asc", "between", "by", "case", "cast", "cross", "delete", "desc", "distinct", "else", "except", "exists", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "join", "left", "like", "limit", "not", "offset", "on", "or", "order", "outer", "returning", "right", "select", "set", "then", "union", "update", "using", "values", "when", "where":
+	case "all", "and", "array", "as", "asc", "between", "by", "case", "cast", "cross", "delete", "desc", "distinct", "else", "escape", "except", "exists", "fetch", "first", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "join", "left", "like", "limit", "next", "not", "offset", "on", "or", "order", "outer", "returning", "right", "row", "rows", "select", "set", "similar", "then", "time", "to", "union", "update", "using", "values", "when", "where", "zone":
 		return false
 	default:
 		return true
@@ -225,7 +226,7 @@ func isPostgresOperandStart(sqlText string, position int) bool {
 	}
 
 	current := sqlText[position]
-	if current == '\'' || current == '"' || current == '(' || current == '$' || current == '?' || current == '+' || current == '-' {
+	if current == '\'' || current == '(' || current == '$' || current == '?' || (current >= '0' && current <= '9') {
 		return true
 	}
 	if !isPostgresIdentifierByte(current) {
@@ -236,12 +237,11 @@ func isPostgresOperandStart(sqlText string, position int) bool {
 	for end < len(sqlText) && isPostgresIdentifierByte(sqlText[end]) {
 		end++
 	}
-	keyword := strings.ToLower(sqlText[position:end])
-	switch keyword {
-	case "all", "and", "any", "as", "asc", "between", "by", "cross", "delete", "desc", "distinct", "else", "end", "except", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "into", "is", "join", "left", "like", "limit", "offset", "on", "or", "order", "outer", "returning", "right", "select", "set", "some", "then", "union", "update", "using", "values", "when", "where":
-		return false
-	default:
+	switch strings.ToLower(sqlText[position:end]) {
+	case "array", "case", "cast", "exists", "false", "not", "null", "row", "true":
 		return true
+	default:
+		return false
 	}
 }
 
