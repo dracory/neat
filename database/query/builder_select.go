@@ -56,7 +56,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 		placeholderIndex := 1
 		var selectParts []string
 		for _, s := range b.query.selects {
-			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(s.expr, placeholderFunc, placeholderIndex)
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(s.expr, placeholderFunc, placeholderIndex, scanDialect(b.query))
 			placeholderIndex = nextPlaceholderIndex
 			selectParts = append(selectParts, replacedQuery)
 			args = append(args, s.args...)
@@ -173,7 +173,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 			}
 			// Start placeholder index after SELECT clause parameters
 			placeholderIndex := len(args) + 1
-			replacedQuery, _ := replaceQuestionMarkPlaceholders(b.query.table, placeholderFunc, placeholderIndex)
+			replacedQuery, _ := replaceQuestionMarkPlaceholders(b.query.table, placeholderFunc, placeholderIndex, scanDialect(b.query))
 			// Oracle doesn't support AS keyword for table aliases in subqueries
 			if b.query.isOracle() {
 				replacedQuery = b.stripTableAliasAS(replacedQuery)
@@ -201,7 +201,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 		// Start placeholder index after FROM clause parameters
 		placeholderIndex := len(args) + 1
 		for _, join := range b.query.joins {
-			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(join.query, placeholderFunc, placeholderIndex)
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(join.query, placeholderFunc, placeholderIndex, scanDialect(b.query))
 			placeholderIndex = nextPlaceholderIndex
 			// Oracle doesn't support AS keyword for table aliases in JOINs
 			if b.query.isOracle() {
@@ -241,7 +241,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 		placeholderIndex := len(args) + 1
 		var havingParts []string
 		for _, having := range b.query.havings {
-			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(having.query, placeholderFunc, placeholderIndex)
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(having.query, placeholderFunc, placeholderIndex, scanDialect(b.query))
 			placeholderIndex = nextPlaceholderIndex
 			havingParts = append(havingParts, replacedQuery)
 			args = append(args, having.args...)
@@ -524,7 +524,7 @@ func (b *Builder) buildWheresFromSlice(wheres []whereClause, placeholderFunc fun
 	placeholderIndex := startIndex
 
 	for i, w := range wheres {
-		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(w.query, placeholderFunc, placeholderIndex)
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(w.query, placeholderFunc, placeholderIndex, scanDialect(b.query))
 		placeholderIndex = nextPlaceholderIndex
 
 		if i == 0 {

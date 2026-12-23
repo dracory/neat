@@ -95,7 +95,7 @@ func (b *Builder) buildWheres() (string, []any) {
 		}
 
 		// Replace remaining placeholders with dialect-specific ones.
-		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex)
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query))
 		clauseQuery = replacedQuery
 		placeholderIndex = nextPlaceholderIndex
 
@@ -142,7 +142,7 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 		}
 
 		// Replace remaining placeholders with dialect-specific ones.
-		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex)
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query))
 		clauseQuery = replacedQuery
 		placeholderIndex = nextPlaceholderIndex
 

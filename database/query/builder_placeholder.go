@@ -2,6 +2,7 @@ package query
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dracory/neat/database/driver"
 )
@@ -26,58 +27,81 @@ func buildEmbeddedSelect(q *Query) (string, []any) {
 	return NewBuilder(q).BuildSelect()
 }
 
+func scanDialect(q *Query) string {
+	if q == nil || q.driver == nil {
+		return ""
+	}
+	return q.driver.Dialect()
+}
+
 // replaceQuestionMarkPlaceholders replaces question-mark placeholders with
 // dialect-specific placeholders while skipping question marks inside string
-// literals, quoted identifiers, comments, and PostgreSQL dollar-quoted strings.
+// literals, quoted identifiers, comments, and dialect-specific quoted forms.
 // It returns the rewritten SQL and the next placeholder index.
-func replaceQuestionMarkPlaceholders(sqlText string, placeholderFunc func(int) string, startIndex int) (string, int) {
-	if sqlText == "" {
+func replaceQuestionMarkPlaceholders(sqlText string, placeholderFunc func(int) string, startIndex int, dialect string) (string, int) {
+	positions := findQuestionMarkPlaceholders(sqlText, dialect)
+	if len(positions) == 0 {
 		return sqlText, startIndex
 	}
 
 	var out strings.Builder
-	out.Grow(len(sqlText))
-	placeholderIndex := startIndex
+	out.Grow(len(sqlText) + len(positions)*3)
+	last := 0
+	for i, position := range positions {
+		out.WriteString(sqlText[last:position])
+		out.WriteString(placeholderFunc(startIndex + i))
+		last = position + 1
+	}
+	out.WriteString(sqlText[last:])
+	return out.String(), startIndex + len(positions)
+}
 
+// findQuestionMarkPlaceholders returns positions of question marks that are
+// outside quoted text and comments. The dialect controls square-bracket
+// identifiers, nested comments, Oracle alternative quoting, and PostgreSQL
+// dollar quoting.
+func findQuestionMarkPlaceholders(sqlText, dialect string) []int {
+	var positions []int
 	for i := 0; i < len(sqlText); {
 		if isLineCommentStart(sqlText, i) {
-			i = copyLineComment(sqlText, i, &out)
+			i = skipLineComment(sqlText, i)
 			continue
 		}
 		if isBlockCommentStart(sqlText, i) {
-			i = copyBlockComment(sqlText, i, &out)
+			i = skipBlockComment(sqlText, i, dialect)
 			continue
 		}
-		if isQuotedSQLOpen(sqlText[i]) {
-			i = copyQuotedSQL(sqlText, i, &out)
+		if dialect == "oracle" {
+			if end, ok := oracleQQuoteEnd(sqlText, i); ok {
+				i = end
+				continue
+			}
+		}
+		if isQuotedSQLOpen(sqlText[i], dialect) {
+			i = skipQuotedSQL(sqlText, i)
 			continue
 		}
-		if sqlText[i] == '$' {
+		if dialect == "postgres" && sqlText[i] == '$' {
 			if tag, ok := dollarQuoteTagAt(sqlText, i); ok {
-				i = copyDollarQuotedSQL(sqlText, i, tag, &out)
+				i = skipDollarQuotedSQL(sqlText, i, tag)
 				continue
 			}
 		}
 
 		if sqlText[i] == '?' {
-			out.WriteString(placeholderFunc(placeholderIndex))
-			placeholderIndex++
-		} else {
-			out.WriteByte(sqlText[i])
+			positions = append(positions, i)
 		}
 		i++
 	}
-
-	return out.String(), placeholderIndex
+	return positions
 }
 
 func isLineCommentStart(sqlText string, i int) bool {
 	return sqlText[i] == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-'
 }
 
-func copyLineComment(sqlText string, start int, out *strings.Builder) int {
+func skipLineComment(sqlText string, start int) int {
 	for i := start; i < len(sqlText); i++ {
-		out.WriteByte(sqlText[i])
 		if sqlText[i] == '\n' {
 			return i + 1
 		}
@@ -89,22 +113,36 @@ func isBlockCommentStart(sqlText string, i int) bool {
 	return sqlText[i] == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*'
 }
 
-func copyBlockComment(sqlText string, start int, out *strings.Builder) int {
-	for i := start; i < len(sqlText); i++ {
-		out.WriteByte(sqlText[i])
-		if sqlText[i] == '*' && i+1 < len(sqlText) && sqlText[i+1] == '/' {
-			out.WriteByte(sqlText[i+1])
-			return i + 2
+func skipBlockComment(sqlText string, start int, dialect string) int {
+	nested := dialect == "postgres" || dialect == "sqlserver"
+	depth := 1
+	for i := start + 2; i < len(sqlText); {
+		if nested && i+1 < len(sqlText) && sqlText[i] == '/' && sqlText[i+1] == '*' {
+			depth++
+			i += 2
+			continue
 		}
+		if sqlText[i] == '*' && i+1 < len(sqlText) && sqlText[i+1] == '/' {
+			depth--
+			i += 2
+			if depth == 0 {
+				return i
+			}
+			continue
+		}
+		i++
 	}
 	return len(sqlText)
 }
 
-func isQuotedSQLOpen(c byte) bool {
-	return c == '\'' || c == '"' || c == '`' || c == '['
+func isQuotedSQLOpen(c byte, dialect string) bool {
+	if c == '\'' || c == '"' || c == '`' {
+		return true
+	}
+	return c == '[' && (dialect == "sqlserver" || dialect == "sqlite")
 }
 
-func copyQuotedSQL(sqlText string, start int, out *strings.Builder) int {
+func skipQuotedSQL(sqlText string, start int) int {
 	open := sqlText[start]
 	close := open
 	if open == '[' {
@@ -116,14 +154,11 @@ func copyQuotedSQL(sqlText string, start int, out *strings.Builder) int {
 		backslashEscapes = start == 1 || !isIdentifierByte(sqlText[start-2])
 	}
 
-	out.WriteByte(open)
 	for i := start + 1; i < len(sqlText); {
 		current := sqlText[i]
-		out.WriteByte(current)
 		i++
 
 		if backslashEscapes && current == '\\' && i < len(sqlText) {
-			out.WriteByte(sqlText[i])
 			i++
 			continue
 		}
@@ -131,7 +166,6 @@ func copyQuotedSQL(sqlText string, start int, out *strings.Builder) int {
 		if current == close {
 			// SQL escapes quote characters inside quoted text by doubling them.
 			if i < len(sqlText) && sqlText[i] == close {
-				out.WriteByte(sqlText[i])
 				i++
 				continue
 			}
@@ -141,8 +175,63 @@ func copyQuotedSQL(sqlText string, start int, out *strings.Builder) int {
 	return len(sqlText)
 }
 
+// oracleQQuoteEnd recognizes Oracle's alternative q'[...]' string syntax,
+// including the nq'...' national-character form. Paired delimiters [], {},
+// (), and <> use their closing pair; any other single- or multibyte delimiter
+// closes with that same sequence followed by an apostrophe.
+func oracleQQuoteEnd(sqlText string, start int) (int, bool) {
+	if start > 0 && isIdentifierByte(sqlText[start-1]) {
+		return 0, false
+	}
+
+	quoteStart := start
+	if sqlText[start] == 'n' || sqlText[start] == 'N' {
+		quoteStart++
+	}
+	if quoteStart+2 >= len(sqlText) {
+		return 0, false
+	}
+	if (sqlText[quoteStart] != 'q' && sqlText[quoteStart] != 'Q') || sqlText[quoteStart+1] != '\'' {
+		return 0, false
+	}
+
+	delimiterStart := quoteStart + 2
+	_, delimiterSize := utf8.DecodeRuneInString(sqlText[delimiterStart:])
+	openDelimiter := sqlText[delimiterStart : delimiterStart+delimiterSize]
+	closeDelimiter := openDelimiter
+	if delimiterSize == 1 {
+		switch openDelimiter[0] {
+		case '[':
+			closeDelimiter = "]"
+		case '{':
+			closeDelimiter = "}"
+		case '(':
+			closeDelimiter = ")"
+		case '<':
+			closeDelimiter = ">"
+		}
+	}
+
+	contentStart := delimiterStart + delimiterSize
+	closer := closeDelimiter + "'"
+	end := strings.Index(sqlText[contentStart:], closer)
+	if end == -1 {
+		return len(sqlText), true
+	}
+	return contentStart + end + len(closer), true
+}
+
+func isPostgresIdentifierByte(c byte) bool {
+	return isIdentifierByte(c) || c == '$'
+}
+
 func dollarQuoteTagAt(sqlText string, start int) (string, bool) {
 	if sqlText[start] != '$' {
+		return "", false
+	}
+	// PostgreSQL permits dollar signs inside unquoted identifiers, but a
+	// dollar-quoted literal cannot begin in the middle of one.
+	if start > 0 && isPostgresIdentifierByte(sqlText[start-1]) {
 		return "", false
 	}
 	i := start + 1
@@ -158,14 +247,11 @@ func dollarQuoteTagAt(sqlText string, start int) (string, bool) {
 	return "", false
 }
 
-func copyDollarQuotedSQL(sqlText string, start int, tag string, out *strings.Builder) int {
+func skipDollarQuotedSQL(sqlText string, start int, tag string) int {
 	contentStart := start + len(tag)
 	end := strings.Index(sqlText[contentStart:], tag)
 	if end == -1 {
-		out.WriteString(sqlText[start:])
 		return len(sqlText)
 	}
-	end += contentStart + len(tag)
-	out.WriteString(sqlText[start:end])
-	return end
+	return contentStart + end + len(tag)
 }

@@ -349,20 +349,40 @@ func (q *Query) Group(name string) orm.Query {
 func (q *Query) Having(query any, args ...any) orm.Query {
 	queryStr := fmt.Sprintf("%v", query)
 	processedArgs := make([]any, 0, len(args))
+	slots := findQuestionMarkPlaceholders(queryStr, scanDialect(q))
+	slotIndex := 0
+	lastCopied := 0
+	var rewritten strings.Builder
+	rewritten.Grow(len(queryStr))
+
 	for _, arg := range args {
 		if fn, ok := arg.(func(orm.Query) orm.Query); ok {
 			subQuery := fn(q.Clone().(*Query))
 			subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
-			if strings.Contains(queryStr, "?") {
-				queryStr = strings.Replace(queryStr, "?", fmt.Sprintf("(%s)", subSQL), 1)
+			if slotIndex < len(slots) {
+				position := slots[slotIndex]
+				slotIndex++
+				rewritten.WriteString(queryStr[lastCopied:position])
+				rewritten.WriteString("(")
+				rewritten.WriteString(subSQL)
+				rewritten.WriteString(")")
+				lastCopied = position + 1
 			} else {
 				processedArgs = append(processedArgs, fmt.Sprintf("(%s)", subSQL))
 			}
 			processedArgs = append(processedArgs, subArgs...)
-		} else {
-			processedArgs = append(processedArgs, arg)
+			continue
 		}
+
+		if slotIndex < len(slots) {
+			position := slots[slotIndex]
+			slotIndex++
+			rewritten.WriteString(queryStr[lastCopied : position+1])
+			lastCopied = position + 1
+		}
+		processedArgs = append(processedArgs, arg)
 	}
-	q.havings = append(q.havings, havingClause{query: queryStr, args: processedArgs})
+	rewritten.WriteString(queryStr[lastCopied:])
+	q.havings = append(q.havings, havingClause{query: rewritten.String(), args: processedArgs})
 	return q
 }

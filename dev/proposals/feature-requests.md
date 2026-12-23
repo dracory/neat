@@ -72,7 +72,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
-- **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, lexical placeholder replacement, and PostgreSQL placeholder numbering fixes (see `dev/proposals/completed/property-based-testing.md`)
+- **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, dialect-aware placeholder lexing, and numbered placeholder/callback binding fixes (see `dev/proposals/completed/property-based-testing.md`)
 - **Better error messages** — failed queries now record execution timing, debug failures include normalized query shape plus duration and stack traces, and production redaction remains intact (see `dev/proposals/completed/better-error-messages.md`)
 - **Write operations: table inference and Valuer on nil values** — `Create`, `Save`, `Update`, `Delete`, and related write ops resolve the table from `TableName()` or struct name without `.Model()`, and nil `driver.Valuer` fields are bound (see `dev/proposals/completed/write-ops-model-inference-and-valuer.md`)
 - **Embedded filesystem support** — CSVDB, JSONDB, XMLDB drivers now accept `embed.FS` via `ConnectionConfig.FS` field (see `dev/proposals/completed/embedded-flat-file-sources.md`)

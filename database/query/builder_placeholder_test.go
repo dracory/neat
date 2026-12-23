@@ -7,10 +7,11 @@ import (
 	"testing"
 
 	"github.com/dracory/neat/contracts/database/orm"
+	dbdriver "github.com/dracory/neat/database/driver"
 )
 
 func countQuestionMarkPlaceholders(sqlText string) int {
-	_, nextIndex := replaceQuestionMarkPlaceholders(sqlText, func(int) string { return "?" }, 1)
+	_, nextIndex := replaceQuestionMarkPlaceholders(sqlText, func(int) string { return "?" }, 1, "sqlite")
 	return nextIndex - 1
 }
 
@@ -18,6 +19,7 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 	placeholder := func(n int) string { return "$" + strconv.Itoa(n) }
 	tests := []struct {
 		name      string
+		dialect   string
 		input     string
 		expected  string
 		nextIndex int
@@ -32,11 +34,24 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 		{name: "dollar quoted literal", input: "note = $$?$$ AND id = ?", expected: "note = $$?$$ AND id = $1", nextIndex: 2},
 		{name: "tagged dollar quoted literal", input: "note = $tag$?$tag$ AND id = ?", expected: "note = $tag$?$tag$ AND id = $1", nextIndex: 2},
 		{name: "multiple placeholders", input: "a = ? AND b = ?", expected: "a = $1 AND b = $2", nextIndex: 3},
+		{name: "postgres array subscript", dialect: "postgres", input: "ARRAY[?] = ?", expected: "ARRAY[$1] = $2", nextIndex: 3},
+		{name: "sqlserver bracket identifier", dialect: "sqlserver", input: "[?] = ?", expected: "[?] = $1", nextIndex: 2},
+		{name: "oracle alternative quoted literal", dialect: "oracle", input: "note = q'[it's ?]' AND id = ?", expected: "note = q'[it's ?]' AND id = $1", nextIndex: 2},
+		{name: "oracle national alternative quoted literal", dialect: "oracle", input: "note = nq'!it's ?!' AND id = ?", expected: "note = nq'!it's ?!' AND id = $1", nextIndex: 2},
+		{name: "oracle multibyte alternative quote delimiter", dialect: "oracle", input: "note = nq'éit's ?é' AND id = ?", expected: "note = nq'éit's ?é' AND id = $1", nextIndex: 2},
+		{name: "postgres nested block comment", dialect: "postgres", input: "/* outer /* inner */ don't ? */ id = ?", expected: "/* outer /* inner */ don't ? */ id = $1", nextIndex: 2},
+		{name: "sqlserver nested block comment", dialect: "sqlserver", input: "/* outer /* inner */ don't ? */ id = ?", expected: "/* outer /* inner */ don't ? */ id = $1", nextIndex: 2},
+		{name: "postgres dollar sign identifier", dialect: "postgres", input: "price$usd$ + ?", expected: "price$usd$ + $1", nextIndex: 2},
+		{name: "postgres repeated dollar sign identifier", dialect: "postgres", input: "price$$usd$$ + ?", expected: "price$$usd$$ + $1", nextIndex: 2},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, nextIndex := replaceQuestionMarkPlaceholders(tt.input, placeholder, 1)
+			dialect := tt.dialect
+			if dialect == "" {
+				dialect = "postgres"
+			}
+			got, nextIndex := replaceQuestionMarkPlaceholders(tt.input, placeholder, 1, dialect)
 			if got != tt.expected {
 				t.Errorf("expected %q, got %q", tt.expected, got)
 			}
@@ -98,6 +113,125 @@ func TestPostgresNestedSelectSubqueryPlaceholdersAreRenumbered(t *testing.T) {
 		t.Fatalf("unexpected SQL:\nwant: %s\ngot:  %s", expectedSQL, sqlText)
 	}
 	if len(args) != 2 || args[0] != 10 || args[1] != 20 {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestDialectSpecificPlaceholderLexing(t *testing.T) {
+	tests := []struct {
+		name         string
+		driver       dbdriver.Driver
+		expression   string
+		wantFragment string
+	}{
+		{
+			name:         "postgres array placeholder",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "ARRAY[CAST(? AS integer)] AS ids",
+			wantFragment: "ARRAY[CAST($1 AS integer)]",
+		},
+		{
+			name:         "oracle alternative quoted string",
+			driver:       dbdriver.NewOracle(),
+			expression:   "q'[it's ready]' || CAST(? AS VARCHAR2(10)) AS label",
+			wantFragment: "q'[it's ready]' || CAST(:1 AS VARCHAR2(10))",
+		},
+		{
+			name:         "postgres nested block comment",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "/* outer /* inner */ don't rewrite */ CAST(? AS integer)",
+			wantFragment: "*/ CAST($1 AS integer)",
+		},
+		{
+			name:         "postgres dollar sign identifier",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "price$usd$ + CAST(? AS integer) AS total",
+			wantFragment: "price$usd$ + CAST($1 AS integer)",
+		},
+		{
+			name:         "sqlserver bracket identifier",
+			driver:       dbdriver.NewSQLServer(),
+			expression:   "[?] + CAST(? AS integer) AS total",
+			wantFragment: "[?] + CAST(@p1 AS integer)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := NewQuery(context.Background(), nil, tt.driver, "", nil, nil)
+			q.Table("users")
+			q.Select(tt.expression, 7)
+
+			sqlText, args := NewBuilder(q).BuildSelect()
+			if !strings.Contains(sqlText, tt.wantFragment) {
+				t.Fatalf("expected SQL to contain %q, got %s", tt.wantFragment, sqlText)
+			}
+			if len(args) != 1 || args[0] != 7 {
+				t.Fatalf("unexpected args: %#v", args)
+			}
+		})
+	}
+}
+
+func TestPostgresTableCallbacksConsumeOriginalTemplateSlots(t *testing.T) {
+	q := NewQuery(context.Background(), nil, &FakeDriver{DialectName: "postgres"}, "", nil, nil)
+	q.Table(
+		"(SELECT CAST(? AS integer) AS first_value, CAST(? AS integer) AS second_value) AS derived",
+		func(sub orm.Query) orm.Query {
+			return sub.Table("x").Select("CAST(? AS integer)", 10)
+		},
+		func(sub orm.Query) orm.Query {
+			return sub.Table("x").Select("20")
+		},
+	)
+
+	sqlText, args := NewBuilder(q).BuildSelect()
+	expectedSQL := `SELECT * FROM (SELECT CAST((SELECT CAST($1 AS integer) FROM "x") AS integer) AS first_value, CAST((SELECT 20 FROM "x") AS integer) AS second_value) AS derived`
+	if sqlText != expectedSQL {
+		t.Fatalf("unexpected SQL:\nwant: %s\ngot:  %s", expectedSQL, sqlText)
+	}
+	if len(args) != 1 || args[0] != 10 {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestPostgresHavingCallbackConsumesItsOwnTemplateSlot(t *testing.T) {
+	q := NewQuery(context.Background(), nil, &FakeDriver{DialectName: "postgres"}, "", nil, nil)
+	q.Table("users")
+	q.Having("COUNT(id) > ? AND total IN ?", 10, func(sub orm.Query) orm.Query {
+		return sub.Table("orders").Where("total > ?", 20)
+	})
+
+	sqlText, args := NewBuilder(q).BuildSelect()
+	expectedFragment := "HAVING COUNT(id) > $1 AND total IN (SELECT * FROM \"orders\" WHERE \"total\" > $2)"
+	if !strings.Contains(sqlText, expectedFragment) {
+		t.Fatalf("expected SQL to contain %q, got %s", expectedFragment, sqlText)
+	}
+	if len(args) != 2 || args[0] != 10 || args[1] != 20 {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}
+
+func TestPostgresTableCallbacksAndScalarsRemainInTemplateOrder(t *testing.T) {
+	q := NewQuery(context.Background(), nil, &FakeDriver{DialectName: "postgres"}, "", nil, nil)
+	boundCallback := func(value int) func(orm.Query) orm.Query {
+		return func(sub orm.Query) orm.Query {
+			return sub.Table("x").Select("CAST(? AS integer)", value)
+		}
+	}
+	q.Table(
+		"(SELECT CAST(? AS integer) AS first_value, CAST(? AS integer) AS scalar_value, CAST(? AS integer) AS final_value) AS derived",
+		boundCallback(10),
+		15,
+		boundCallback(20),
+	)
+
+	sqlText, args := NewBuilder(q).BuildSelect()
+	expectedSQL := `SELECT * FROM (SELECT CAST((SELECT CAST($1 AS integer) FROM "x") AS integer) AS first_value, CAST($2 AS integer) AS scalar_value, CAST((SELECT CAST($3 AS integer) FROM "x") AS integer) AS final_value) AS derived`
+	if sqlText != expectedSQL {
+		t.Fatalf("unexpected SQL:\nwant: %s\ngot:  %s", expectedSQL, sqlText)
+	}
+	if len(args) != 3 || args[0] != 10 || args[1] != 15 || args[2] != 20 {
 		t.Fatalf("unexpected args: %#v", args)
 	}
 }

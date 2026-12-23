@@ -35,10 +35,10 @@ Add property-based tests for query builder.
 
 - `database/query/builder_property_test.go` adds gopter properties for orthogonal query-builder call commutativity, WHERE commutativity and associativity, INNER JOIN order independence, and parameter binding order/count across SQLite, MySQL, PostgreSQL, SQL Server, and Oracle placeholder styles. INNER JOINs are covered because outer JOIN order is semantically significant.
 - `FuzzWhereSingleValueBinding` adds Go fuzz coverage for injection-shaped single-value WHERE inputs and verifies values remain bound rather than interpolated.
-- `database/query/builder_placeholder.go` adds lexical placeholder replacement that skips question marks inside quoted literals, quoted identifiers, comments, and PostgreSQL dollar-quoted strings.
+- `database/query/builder_placeholder.go` adds dialect-aware lexical placeholder replacement that skips question marks inside quoted literals, quoted identifiers, nested block comments, PostgreSQL dollar-quoted strings, and Oracle alternative quoted strings without mistaking PostgreSQL array brackets or dollar-sign identifiers for quoted text.
 - Fixed PostgreSQL SELECT placeholder numbering so WHERE placeholders continue after SELECT, FROM, and JOIN bindings instead of restarting at `$1`.
-- Nested SELECT subqueries now compile through a dialect-preserving question-mark placeholder adapter so PostgreSQL numbering remains sequential across subquery boundaries.
-- `database/query/builder_placeholder_test.go` covers placeholder replacement edge cases, the PostgreSQL quoted-literal regression, and nested-subquery renumbering.
+- Nested SELECT subqueries now compile through a dialect-preserving question-mark placeholder adapter so numbered placeholders remain sequential across subquery boundaries. Table and HAVING callback templates consume their original placeholder slots in argument order, so inserted subquery placeholders cannot capture later template slots.
+- `database/query/builder_placeholder_test.go` covers placeholder replacement edge cases, dialect-specific lexing regressions, callback template slot ordering, the PostgreSQL quoted-literal regression, and nested-subquery renumbering.
 
 ## References
 

@@ -54,18 +54,44 @@ func (q *Query) Table(name string, args ...any) orm.Query {
 	// statement.
 	q.tableExplicit = true
 	q.tableLocked = true
-	// If it's a subquery callback
+	// If it's a subquery template, consume its original placeholder slots in
+	// argument order. Compute the slots before inserting callback SQL so a
+	// placeholder inside one subquery is never mistaken for a later template
+	// slot.
 	if strings.Contains(name, "(") && strings.Contains(name, ")") && len(args) > 0 {
+		slots := findQuestionMarkPlaceholders(name, scanDialect(q))
+		slotIndex := 0
+		lastCopied := 0
+		var rewritten strings.Builder
+		rewritten.Grow(len(name))
+
 		for _, arg := range args {
 			if fn, ok := arg.(func(orm.Query) orm.Query); ok {
 				subQuery := fn(q.newQuery())
 				subSQL, subArgs := buildEmbeddedSelect(subQuery.(*Query))
-				q.table = strings.Replace(q.table, "?", fmt.Sprintf("(%s)", subSQL), 1)
+				if slotIndex < len(slots) {
+					position := slots[slotIndex]
+					slotIndex++
+					rewritten.WriteString(name[lastCopied:position])
+					rewritten.WriteString("(")
+					rewritten.WriteString(subSQL)
+					rewritten.WriteString(")")
+					lastCopied = position + 1
+				}
 				q.tableArgs = append(q.tableArgs, subArgs...)
-			} else {
-				q.tableArgs = append(q.tableArgs, arg)
+				continue
 			}
+
+			if slotIndex < len(slots) {
+				position := slots[slotIndex]
+				slotIndex++
+				rewritten.WriteString(name[lastCopied : position+1])
+				lastCopied = position + 1
+			}
+			q.tableArgs = append(q.tableArgs, arg)
 		}
+		rewritten.WriteString(name[lastCopied:])
+		q.table = rewritten.String()
 	} else {
 		q.tableArgs = args
 	}
