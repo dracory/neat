@@ -42,6 +42,7 @@ func TestQuoteWhereIdentifiers(t *testing.T) {
 		{"simple equals", "name = ?", "name = ?"},
 		{"is null", "deleted_at IS NULL", "deleted_at IS NULL"},
 		{"sql keyword", "AND name = ?", "AND name = ?"},
+		{"non UTF-8 bytes preserve operator offsets", "A('\xf8') = ?", "A('\xf8') = ?"},
 	}
 
 	for _, tt := range tests {
@@ -51,6 +52,17 @@ func TestQuoteWhereIdentifiers(t *testing.T) {
 				t.Errorf("quoteWhereIdentifiers(%q) = %q, expected %q", tt.input, result, tt.expected)
 			}
 		})
+	}
+}
+
+func TestQuoteWhereIdentifiersPreservesByteOffsetsAfterNonUTF8(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, &FakeDriver{DialectName: "postgres"}, "", nil, nil)
+	b := NewBuilder(q)
+
+	input := "A('\xf8') IS NULL AND group = ?"
+	expected := "A('\xf8') IS NULL AND \"group\" = ?"
+	if got := b.quoteWhereIdentifiers(input); got != expected {
+		t.Fatalf("quoteWhereIdentifiers(%q) = %q, expected %q", input, got, expected)
 	}
 }
 

@@ -56,14 +56,8 @@ func (b *Builder) BuildSelect() (string, []any) {
 		placeholderIndex := 1
 		var selectParts []string
 		for _, s := range b.query.selects {
-			// Replace ? with dialect-specific placeholder
-			// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-			placeholderCount := strings.Count(s.expr, "?")
-			replacedQuery := s.expr
-			for i := 0; i < placeholderCount; i++ {
-				replacedQuery = strings.Replace(replacedQuery, "?", placeholderFunc(placeholderIndex), 1)
-				placeholderIndex++
-			}
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(s.expr, placeholderFunc, placeholderIndex, scanDialect(b.query), len(s.args))
+			placeholderIndex = nextPlaceholderIndex
 			selectParts = append(selectParts, replacedQuery)
 			args = append(args, s.args...)
 		}
@@ -179,14 +173,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 			}
 			// Start placeholder index after SELECT clause parameters
 			placeholderIndex := len(args) + 1
-			// Replace ? with dialect-specific placeholder
-			// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-			placeholderCount := strings.Count(b.query.table, "?")
-			replacedQuery := b.query.table
-			for i := 0; i < placeholderCount; i++ {
-				replacedQuery = strings.Replace(replacedQuery, "?", placeholderFunc(placeholderIndex), 1)
-				placeholderIndex++
-			}
+			replacedQuery, _ := replaceQuestionMarkPlaceholders(b.query.table, placeholderFunc, placeholderIndex, scanDialect(b.query), len(b.query.tableArgs))
 			// Oracle doesn't support AS keyword for table aliases in subqueries
 			if b.query.isOracle() {
 				replacedQuery = b.stripTableAliasAS(replacedQuery)
@@ -214,14 +201,8 @@ func (b *Builder) BuildSelect() (string, []any) {
 		// Start placeholder index after FROM clause parameters
 		placeholderIndex := len(args) + 1
 		for _, join := range b.query.joins {
-			// Replace ? with dialect-specific placeholder
-			// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-			placeholderCount := strings.Count(join.query, "?")
-			replacedQuery := join.query
-			for i := 0; i < placeholderCount; i++ {
-				replacedQuery = strings.Replace(replacedQuery, "?", placeholderFunc(placeholderIndex), 1)
-				placeholderIndex++
-			}
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(join.query, placeholderFunc, placeholderIndex, scanDialect(b.query), len(join.args))
+			placeholderIndex = nextPlaceholderIndex
 			// Oracle doesn't support AS keyword for table aliases in JOINs
 			if b.query.isOracle() {
 				replacedQuery = b.stripTableAliasAS(replacedQuery)
@@ -231,8 +212,9 @@ func (b *Builder) BuildSelect() (string, []any) {
 		}
 	}
 
-	// WHERE clauses (with automatic soft-delete filter)
-	whereParts, whereArgs := b.buildWheresWithSoftDelete()
+	// WHERE clauses (with automatic soft-delete filter). Number placeholders
+	// after any SELECT, FROM, and JOIN bindings already emitted.
+	whereParts, whereArgs := b.buildWheresWithSoftDeleteIndex(len(args) + 1)
 	if whereParts != "" {
 		parts = append(parts, fmt.Sprintf("WHERE %s", whereParts))
 		args = append(args, whereArgs...)
@@ -259,14 +241,8 @@ func (b *Builder) BuildSelect() (string, []any) {
 		placeholderIndex := len(args) + 1
 		var havingParts []string
 		for _, having := range b.query.havings {
-			// Replace ? with dialect-specific placeholder
-			// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-			placeholderCount := strings.Count(having.query, "?")
-			replacedQuery := having.query
-			for i := 0; i < placeholderCount; i++ {
-				replacedQuery = strings.Replace(replacedQuery, "?", placeholderFunc(placeholderIndex), 1)
-				placeholderIndex++
-			}
+			replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(having.query, placeholderFunc, placeholderIndex, scanDialect(b.query), len(having.args))
+			placeholderIndex = nextPlaceholderIndex
 			havingParts = append(havingParts, replacedQuery)
 			args = append(args, having.args...)
 		}
@@ -548,13 +524,8 @@ func (b *Builder) buildWheresFromSlice(wheres []whereClause, placeholderFunc fun
 	placeholderIndex := startIndex
 
 	for i, w := range wheres {
-		// Replace ? with dialect-specific placeholder
-		placeholderCount := strings.Count(w.query, "?")
-		replacedQuery := w.query
-		for j := 0; j < placeholderCount; j++ {
-			replacedQuery = strings.Replace(replacedQuery, "?", placeholderFunc(placeholderIndex), 1)
-			placeholderIndex++
-		}
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(w.query, placeholderFunc, placeholderIndex, scanDialect(b.query), len(w.args))
+		placeholderIndex = nextPlaceholderIndex
 
 		if i == 0 {
 			parts = append(parts, replacedQuery)

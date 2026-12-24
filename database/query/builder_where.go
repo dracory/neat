@@ -86,21 +86,17 @@ func (b *Builder) buildWheres() (string, []any) {
 			if slice, ok := toAnySlice(clauseArgs[0]); ok {
 				placeholders := make([]string, len(slice))
 				for j := range slice {
-					placeholders[j] = placeholderFunc(placeholderIndex)
-					placeholderIndex++
+					placeholders[j] = "?"
 				}
 				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
 				clauseArgs = slice
 			}
 		}
 
-		// Replace remaining placeholders with dialect-specific ones
-		// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-		placeholderCount := strings.Count(clauseQuery, "?")
-		for i := 0; i < placeholderCount; i++ {
-			clauseQuery = strings.Replace(clauseQuery, "?", placeholderFunc(placeholderIndex), 1)
-			placeholderIndex++
-		}
+		// Replace remaining placeholders with dialect-specific ones.
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))
+		clauseQuery = replacedQuery
+		placeholderIndex = nextPlaceholderIndex
 
 		// Quote identifiers in the WHERE clause
 		clauseQuery = b.quoteWhereIdentifiers(clauseQuery)
@@ -136,21 +132,17 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 			if slice, ok := toAnySlice(clauseArgs[0]); ok {
 				placeholders := make([]string, len(slice))
 				for j := range slice {
-					placeholders[j] = placeholderFunc(placeholderIndex)
-					placeholderIndex++
+					placeholders[j] = "?"
 				}
 				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
 				clauseArgs = slice
 			}
 		}
 
-		// Replace remaining placeholders with dialect-specific ones
-		// Count placeholders first to avoid infinite loop if placeholderFunc returns "?"
-		placeholderCount := strings.Count(clauseQuery, "?")
-		for i := 0; i < placeholderCount; i++ {
-			clauseQuery = strings.Replace(clauseQuery, "?", placeholderFunc(placeholderIndex), 1)
-			placeholderIndex++
-		}
+		// Replace remaining placeholders with dialect-specific ones.
+		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))
+		clauseQuery = replacedQuery
+		placeholderIndex = nextPlaceholderIndex
 
 		// Quote identifiers in the WHERE clause
 		clauseQuery = b.quoteWhereIdentifiers(clauseQuery)

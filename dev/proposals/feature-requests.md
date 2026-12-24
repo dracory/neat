@@ -28,7 +28,7 @@ Updated November 29, 2026 to reflect current implementation status. A codebase a
 | 6 | [CLI Tools](cli-tools.md) | Not Started | Medium | High | Medium | High |
 | 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
 | 8 | [Benchmark Suite](completed/benchmark-suite.md) | Completed | — | — | — | — |
-| 11 | [Property-Based Testing](property-based-testing.md) | Not Started | Medium | Medium | Medium | Medium |
+| 11 | [Property-Based Testing](completed/property-based-testing.md) | Completed | — | — | — | — |
 | 12 | [Snapshot Testing](snapshot-testing.md) | Not Started | Low | Medium | Low | Medium |
 | 15 | [Database-Specific Features](database-specific-features.md) | Partially Done | Medium | High | High | Medium |
 | 16 | [Event System](completed/event-system.md) | Completed | — | — | — | — |
@@ -67,12 +67,12 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 - ~~Benchmark Suite~~ — completed (moved to `completed/`)
 - [Database-Specific Features](database-specific-features.md) (remaining: JSONB arrays, FTS5, spatial)
 - [Driver-Specific JSON Grammar](driver-specific-json-query-support.md) (Oracle/SQL Server JSON support)
-- [Property-Based Testing](property-based-testing.md)
 
 ---
 
 ## Recently Completed (Since Last Review)
 
+- **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, dialect-aware placeholder lexing, and numbered placeholder/callback binding fixes (see `dev/proposals/completed/property-based-testing.md`)
 - **Better error messages** — failed queries now record execution timing, debug failures include normalized query shape plus duration and stack traces, and production redaction remains intact (see `dev/proposals/completed/better-error-messages.md`)
 - **Write operations: table inference and Valuer on nil values** — `Create`, `Save`, `Update`, `Delete`, and related write ops resolve the table from `TableName()` or struct name without `.Model()`, and nil `driver.Valuer` fields are bound (see `dev/proposals/completed/write-ops-model-inference-and-valuer.md`)
 - **Embedded filesystem support** — CSVDB, JSONDB, XMLDB drivers now accept `embed.FS` via `ConnectionConfig.FS` field (see `dev/proposals/completed/embedded-flat-file-sources.md`)

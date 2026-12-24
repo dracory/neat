@@ -6,6 +6,7 @@ require (
 	github.com/dracory/aztablessql v0.7.0
 	github.com/dromara/carbon/v2 v2.6.17
 	github.com/go-sql-driver/mysql v1.10.1
+	github.com/leanovate/gopter v0.2.11
 	github.com/lib/pq v1.12.3
 	github.com/microsoft/go-mssqldb v1.11.0
 	github.com/samber/lo v1.53.0
