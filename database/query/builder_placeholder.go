@@ -461,7 +461,7 @@ func isPostgresNonOperandEndKeyword(tokens []postgresSQLToken, index int) bool {
 		return true
 	}
 	switch tokens[index].text {
-	case "all", "and", "array", "as", "asc", "at", "between", "both", "by", "case", "cast", "collate", "cross", "delete", "desc", "distinct", "else", "escape", "except", "exists", "filter", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "not", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "row", "select", "set", "similar", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
+	case "all", "and", "array", "as", "asc", "at", "between", "both", "by", "case", "cast", "collate", "cross", "delete", "desc", "distinct", "else", "escape", "except", "exists", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "not", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "row", "select", "set", "similar", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
 		return true
 	default:
 		return false
@@ -473,7 +473,7 @@ func isPostgresNonOperandStartKeyword(tokens []postgresSQLToken, index int) bool
 		return true
 	}
 	switch tokens[index].text {
-	case "all", "and", "any", "as", "asc", "at", "between", "both", "by", "collate", "cross", "delete", "desc", "distinct", "else", "end", "escape", "except", "fetch", "filter", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "into", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "select", "set", "similar", "some", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
+	case "all", "and", "any", "as", "asc", "at", "between", "both", "by", "collate", "cross", "delete", "desc", "distinct", "else", "end", "escape", "except", "fetch", "for", "from", "full", "group", "having", "ilike", "in", "inner", "insert", "intersect", "into", "is", "isnull", "join", "lateral", "leading", "left", "like", "limit", "natural", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer", "over", "overlaps", "partition", "placing", "references", "returning", "right", "select", "set", "similar", "some", "table", "tablesample", "then", "to", "trailing", "union", "update", "using", "values", "when", "where", "window", "with", "within", "without":
 		return true
 	default:
 		return false
@@ -482,6 +482,8 @@ func isPostgresNonOperandStartKeyword(tokens []postgresSQLToken, index int) bool
 
 func isPostgresContextualClauseKeyword(tokens []postgresSQLToken, index int) bool {
 	switch tokens[index].text {
+	case "filter":
+		return index+1 < len(tokens) && tokens[index+1].kind == postgresTokenPunctuation && tokens[index+1].text == "("
 	case "zone":
 		return index >= 2 && tokens[index-1].text == "time" && tokens[index-2].text == "at"
 	case "time":

@@ -61,6 +61,7 @@ func TestReplaceQuestionMarkPlaceholders(t *testing.T) {
 		{name: "postgres json operator with key column", dialect: "postgres", input: "data ? key_column AND id = ?", expected: "data ? key_column AND id = $1", nextIndex: 2},
 		{name: "postgres json operator with escaped key", dialect: "postgres", input: `data ? E'active' AND id = ?`, expected: `data ? E'active' AND id = $1`, nextIndex: 2},
 		{name: "postgres json operator with qualified keyword column", dialect: "postgres", input: "documents.zone ? 'active' AND id = ?", expected: "documents.zone ? 'active' AND id = $1", nextIndex: 2},
+		{name: "postgres json operator after unreserved keyword column", dialect: "postgres", input: "CAST(? AS integer), filter ? 'active'", expected: "CAST($1 AS integer), filter ? 'active'", nextIndex: 2},
 		{name: "mysql backslash escaped apostrophe", dialect: "mysql", input: `note = 'it\'s ?' AND id = ?`, expected: `note = 'it\'s ?' AND id = $1`, nextIndex: 2},
 		{name: "turso bracket identifier", dialect: "turso", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
 		{name: "array bracket identifier", dialect: "array", input: "[don't ?] = ?", expected: "[don't ?] = $1", nextIndex: 2},
@@ -194,6 +195,12 @@ func TestDialectSpecificPlaceholderLexing(t *testing.T) {
 			wantFragment: "documents.zone ? 'active' AS is_active, CAST($1 AS integer) AS rank",
 		},
 		{
+			name:         "postgres json operator after unreserved keyword column",
+			driver:       dbdriver.NewPostgreSQL(),
+			expression:   "CAST(? AS integer) AS rank, filter ? 'active' AS is_active",
+			wantFragment: "CAST($1 AS integer) AS rank, filter ? 'active' AS is_active",
+		},
+		{
 			name:         "postgres leading concatenation placeholder",
 			driver:       dbdriver.NewPostgreSQL(),
 			expression:   "?||' suffix' AS label",
@@ -270,6 +277,47 @@ func TestPostgresJSONOperatorsWithoutBindings(t *testing.T) {
 			}
 			if len(args) != 0 {
 				t.Fatalf("expected no bound arguments, got %#v", args)
+			}
+		})
+	}
+}
+
+func TestPostgresExpandedInListDoesNotConsumeJSONOperator(t *testing.T) {
+	tests := []struct {
+		name     string
+		build    func(*Builder) (string, []any)
+		wantList string
+	}{
+		{
+			name: "where builder",
+			build: func(b *Builder) (string, []any) {
+				return b.buildWheres()
+			},
+			wantList: "IN ($1, $2)",
+		},
+		{
+			name: "indexed where builder",
+			build: func(b *Builder) (string, []any) {
+				return b.buildWheresWithIndex(4)
+			},
+			wantList: "IN ($4, $5)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := NewQuery(context.Background(), nil, dbdriver.NewPostgreSQL(), "", nil, nil)
+			q.WhereNot("payload ? 'active' AND id IN (?)", []int{10, 20})
+
+			where, args := tt.build(NewBuilder(q))
+			if !strings.Contains(where, "payload ? 'active'") {
+				t.Fatalf("expected JSON operator to remain unrewritten, got %s", where)
+			}
+			if !strings.Contains(where, tt.wantList) {
+				t.Fatalf("expected WHERE clause to contain %q, got %s", tt.wantList, where)
+			}
+			if len(args) != 2 || args[0] != 10 || args[1] != 20 {
+				t.Fatalf("unexpected args: %#v", args)
 			}
 		})
 	}

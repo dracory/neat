@@ -86,8 +86,7 @@ func (b *Builder) buildWheres() (string, []any) {
 			if slice, ok := toAnySlice(clauseArgs[0]); ok {
 				placeholders := make([]string, len(slice))
 				for j := range slice {
-					placeholders[j] = placeholderFunc(placeholderIndex)
-					placeholderIndex++
+					placeholders[j] = "?"
 				}
 				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
 				clauseArgs = slice
@@ -133,8 +132,7 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 			if slice, ok := toAnySlice(clauseArgs[0]); ok {
 				placeholders := make([]string, len(slice))
 				for j := range slice {
-					placeholders[j] = placeholderFunc(placeholderIndex)
-					placeholderIndex++
+					placeholders[j] = "?"
 				}
 				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
 				clauseArgs = slice
