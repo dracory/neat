@@ -262,3 +262,23 @@ func TestBuildSelectWithLimitSQLServer(t *testing.T) {
 		t.Error("Expected TOP 10 in SQL for SQL Server")
 	}
 }
+
+func TestBuildSelectJoinedInferredModelQualifiesProjection(t *testing.T) {
+	type cityRow struct {
+		City string `db:"city"`
+	}
+	q := NewQuery(context.TODO(), nil, &FakeDriver{DialectName: "sqlite"}, "", nil, nil)
+	q.table = "users"
+	q.model = &cityRow{}
+	q.modelExplicit = false
+	q.Join("memberships ON memberships.user_id = users.id")
+	q.Group("users.city")
+
+	sql, _ := NewBuilder(q).BuildSelect()
+	if !strings.Contains(sql, `SELECT "users"."city"`) {
+		t.Fatalf("Expected qualified grouped projection, got %q", sql)
+	}
+	if strings.Contains(sql, "SELECT *") {
+		t.Fatalf("joined grouped read expanded to wildcard: %q", sql)
+	}
+}

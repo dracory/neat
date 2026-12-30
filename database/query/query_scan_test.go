@@ -354,29 +354,33 @@ func TestScanBytesToNormalizedString(t *testing.T) {
 	}
 }
 
-func TestScanRowsInferredModelJoinUsesWildcardProjection(t *testing.T) {
+func TestScanRowsInferredModelJoinUsesQualifiedProjection(t *testing.T) {
 	w := openSQLiteQuery(t)
-	execSQL(t, w, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
-	execSQL(t, w, "CREATE TABLE profiles (id INTEGER PRIMARY KEY, bio TEXT)")
-	execSQL(t, w, "INSERT INTO users (id, name) VALUES (1, 'alice')")
-	execSQL(t, w, "INSERT INTO profiles (id, bio) VALUES (1, 'bio')")
+	execSQL(t, w, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, avatar TEXT)")
+	execSQL(t, w, "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER, bio TEXT)")
+	execSQL(t, w, "INSERT INTO users (id, name, avatar) VALUES (1, 'alice', 'a.png')")
+	execSQL(t, w, "INSERT INTO profiles (id, user_id, bio) VALUES (7, 1, 'bio')")
 
 	type Cache struct {
 		CacheField string
 	}
 	type User struct {
-		ID    uint   `db:"id"`
-		Name  string `db:"name"`
-		Cache `db:"-"`
+		ID     uint   `db:"id"`
+		Name   string `db:"name"`
+		Avatar string `db:"avatar"`
+		Cache  `db:"-"`
 	}
 
-	w.SetTable("users")
-	w.Q.Join("profiles ON profiles.id = users.id")
+	w.Q.Join("profiles ON profiles.user_id = users.id")
+	w.Q = w.Q.Omit("avatar").(*query.Query)
 	var users []User
 	if err := w.Q.Find(&users); err != nil {
 		t.Fatalf("joined Find with inferred model failed: %v", err)
 	}
 	if len(users) != 1 || users[0].ID != 1 || users[0].Name != "alice" {
 		t.Fatalf("unexpected joined scan result: %#v", users)
+	}
+	if users[0].Avatar != "" {
+		t.Fatalf("joined read ignored avatar omission: %#v", users[0])
 	}
 }

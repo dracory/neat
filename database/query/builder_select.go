@@ -8,6 +8,31 @@ import (
 	"github.com/dracory/neat/support/str"
 )
 
+func (b *Builder) quoteModelColumn(column string) string {
+	if len(b.query.joins) == 0 || strings.Contains(column, ".") {
+		return b.quoteIdentifier(column)
+	}
+	qualifier := baseTableQualifier(b.query.table)
+	if qualifier == "" {
+		return b.quoteIdentifier(column)
+	}
+	return b.quoteIdentifier(qualifier + "." + column)
+}
+
+func baseTableQualifier(table string) string {
+	table = strings.TrimSpace(table)
+	if table == "" || strings.Contains(table, "(") {
+		return ""
+	}
+	if idx := indexASCIIFold(table, " AS ", 0); idx >= 0 {
+		return strings.TrimSpace(table[idx+4:])
+	}
+	if idx := strings.IndexAny(table, " \t\r\n"); idx >= 0 {
+		return strings.TrimSpace(table[idx+1:])
+	}
+	return table
+}
+
 // BuildSelect builds a SELECT query from the query state.
 func (b *Builder) BuildSelect() (string, []any) {
 	if b.query.rawSQL != "" {
@@ -101,7 +126,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 			var cols []string
 			if b.query.modelExplicit {
 				cols = b.extractColumnNames(b.query.model)
-			} else if len(b.query.joins) == 0 {
+			} else {
 				cols = b.extractFullyTaggedColumnNames(b.query.model)
 			}
 			if len(cols) > 0 {
@@ -116,7 +141,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 						}
 					}
 					if !omitted {
-						filteredCols = append(filteredCols, b.quoteIdentifier(col))
+						filteredCols = append(filteredCols, b.quoteModelColumn(col))
 					}
 				}
 				if len(filteredCols) > 0 {
