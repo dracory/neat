@@ -387,7 +387,7 @@ func (p *PolymorphicHasMany) setPolymorphicIDValue(model any, value any) error {
 		return fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicID)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicID, p.dialect())
 	if err != nil {
 		return err
 	}
@@ -433,7 +433,7 @@ func (p *PolymorphicHasMany) setPolymorphicTypeValue(model any, value any) error
 		return fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicType)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicType, p.dialect())
 	if err != nil {
 		return err
 	}

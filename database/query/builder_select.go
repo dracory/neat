@@ -8,6 +8,74 @@ import (
 	"github.com/dracory/neat/support/str"
 )
 
+func (b *Builder) quoteModelColumn(column string) string {
+	if len(b.query.joins) == 0 || strings.Contains(column, ".") {
+		return b.quoteIdentifier(column)
+	}
+	qualifier := baseTableQualifier(b.query.table)
+	if qualifier == "" {
+		return b.quoteIdentifier(column)
+	}
+	return b.quoteIdentifier(qualifier + "." + column)
+}
+
+func baseTableQualifier(table string) string {
+	table = strings.TrimSpace(table)
+	if table == "" || strings.Contains(table, "(") {
+		return ""
+	}
+	end := 0
+	for end < len(table) {
+		if table[end] == '"' || table[end] == '`' {
+			quote := table[end]
+			end++
+			closed := false
+			for end < len(table) {
+				if table[end] != quote {
+					end++
+					continue
+				}
+				if end+1 < len(table) && table[end+1] == quote {
+					end += 2
+					continue
+				}
+				end++
+				closed = true
+				break
+			}
+			if !closed {
+				return table
+			}
+		} else {
+			for end < len(table) && table[end] != '.' && !strings.ContainsRune(" \t\r\n", rune(table[end])) {
+				end++
+			}
+		}
+		lookahead := end
+		for lookahead < len(table) && strings.ContainsRune(" \t\r\n", rune(table[lookahead])) {
+			lookahead++
+		}
+		if lookahead >= len(table) || table[lookahead] != '.' {
+			break
+		}
+		end = lookahead + 1
+		for end < len(table) && strings.ContainsRune(" \t\r\n", rune(table[end])) {
+			end++
+		}
+	}
+	if end == 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(table[end:])
+	if rest == "" {
+		return strings.TrimSpace(table[:end])
+	}
+	if len(rest) >= 2 && strings.EqualFold(rest[:2], "as") && (len(rest) == 2 || strings.ContainsRune(" \t\r\n", rune(rest[2]))) {
+		rest = strings.TrimSpace(rest[2:])
+	}
+	return rest
+}
+
 // BuildSelect builds a SELECT query from the query state.
 func (b *Builder) BuildSelect() (string, []any) {
 	if b.query.rawSQL != "" {
@@ -116,7 +184,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 						}
 					}
 					if !omitted {
-						filteredCols = append(filteredCols, b.quoteIdentifier(col))
+						filteredCols = append(filteredCols, b.quoteModelColumn(col))
 					}
 				}
 				if len(filteredCols) > 0 {

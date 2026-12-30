@@ -370,7 +370,7 @@ func (p *PolymorphicBelongsTo) getPolymorphicIDValue() (any, error) {
 		return nil, fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicID)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicID, p.dialect())
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +397,7 @@ func (p *PolymorphicBelongsTo) getPolymorphicTypeValue() (any, error) {
 		return nil, fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicType)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicType, p.dialect())
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +426,7 @@ func (p *PolymorphicBelongsTo) setPolymorphicIDValue(value any) error {
 		return fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicID)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicID, p.dialect())
 	if err != nil {
 		return err
 	}
@@ -472,7 +472,7 @@ func (p *PolymorphicBelongsTo) setPolymorphicTypeValue(value any) error {
 		return fmt.Errorf("model is not a struct")
 	}
 
-	field, err := getFieldByTagOrName(val, p.polymorphicType)
+	field, err := getFieldByTagOrNameForDialect(val, p.polymorphicType, p.dialect())
 	if err != nil {
 		return err
 	}

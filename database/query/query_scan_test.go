@@ -353,3 +353,56 @@ func TestScanBytesToNormalizedString(t *testing.T) {
 		}
 	}
 }
+
+func TestScanRowsInferredModelJoinUsesQualifiedProjection(t *testing.T) {
+	w := openSQLiteQuery(t)
+	execSQL(t, w, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, avatar TEXT)")
+	execSQL(t, w, "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER, bio TEXT)")
+	execSQL(t, w, "INSERT INTO users (id, name, avatar) VALUES (1, 'alice', 'a.png')")
+	execSQL(t, w, "INSERT INTO profiles (id, user_id, bio) VALUES (7, 1, 'bio')")
+
+	type Cache struct {
+		CacheField string
+	}
+	type User struct {
+		ID     uint   `db:"id"`
+		Name   string `db:"name"`
+		Avatar string `db:"avatar"`
+		Cache  `db:"-"`
+	}
+
+	w.Q.Join("profiles ON profiles.user_id = users.id")
+	w.Q = w.Q.Omit("avatar").(*query.Query)
+	var users []User
+	if err := w.Q.Find(&users); err != nil {
+		t.Fatalf("joined Find with inferred model failed: %v", err)
+	}
+	if len(users) != 1 || users[0].ID != 1 || users[0].Name != "alice" {
+		t.Fatalf("unexpected joined scan result: %#v", users)
+	}
+	if users[0].Avatar != "" {
+		t.Fatalf("joined read ignored avatar omission: %#v", users[0])
+	}
+}
+
+func TestScanRowsInferredModelJoinIncludesTaggedBytes(t *testing.T) {
+	w := openSQLiteQuery(t)
+	execSQL(t, w, "CREATE TABLE review_documents (id INTEGER PRIMARY KEY, content BLOB)")
+	execSQL(t, w, "CREATE TABLE review_document_tags (document_id INTEGER, label TEXT)")
+	execSQL(t, w, "INSERT INTO review_documents (id, content) VALUES (1, x'010203')")
+	execSQL(t, w, "INSERT INTO review_document_tags (document_id, label) VALUES (1, 'a')")
+
+	type ReviewDocument struct {
+		ID      uint   `db:"id"`
+		Content []byte `db:"content"`
+	}
+
+	w.Q.Join("review_document_tags ON review_document_tags.document_id = review_documents.id")
+	var documents []ReviewDocument
+	if err := w.Q.Find(&documents); err != nil {
+		t.Fatalf("joined Find with tagged bytes failed: %v", err)
+	}
+	if len(documents) != 1 || len(documents[0].Content) != 3 || documents[0].Content[2] != 3 {
+		t.Fatalf("expected nonempty joined blob, got %#v", documents)
+	}
+}

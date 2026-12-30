@@ -12,6 +12,11 @@ import (
 	"github.com/dracory/neat/database/observer"
 )
 
+// rowsQuerier is implemented by both *sql.DB and *sql.Tx.
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // Query implements the Query interface using native database/sql.
 type Query struct {
 	ctx        context.Context
