@@ -9,6 +9,7 @@ import (
 	"encoding/gob"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -222,41 +223,123 @@ func newCacheInstanceNamespace() string {
 	return fmt.Sprintf("instance:%d", time.Now().UnixNano())
 }
 
-func stableConnectionCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) string {
-	driverName := string(conn.Driver)
-	identity := conn.Dsn
-	if identity == "" {
-		identity = builtDSN
+func splitCachePathIdentity(identity string) (path string, options string) {
+	parts := strings.SplitN(identity, "?", 2)
+	if len(parts) == 2 {
+		return parts[0], parts[1]
 	}
+	return identity, ""
+}
 
-	switch conn.Driver {
-	case contractsdb.DriverSqlite, contractsdb.DriverTurso:
-		if strings.Contains(identity, ":memory:") || strings.Contains(conn.Database, ":memory:") || conn.Database == "" && identity == "" {
-			return ""
-		}
-		if identity == "" {
-			identity = conn.Database
-		}
-	case contractsdb.DriverMysql, contractsdb.DriverPostgres, contractsdb.DriverSqlserver, contractsdb.DriverOracle, contractsdb.DriverAztables:
-		if conn.Dsn == "" {
-			if conn.Host == "" || conn.Database == "" {
-				return ""
-			}
-			identity = fmt.Sprintf("%s:%d/%s/%s", conn.Host, conn.Port, conn.Database, conn.Schema)
-		}
-	default:
-		// In-process array/file-backed drivers cannot be distinguished reliably
-		// from their configuration, so they keep isolated per-instance namespaces.
+func cacheConnectionConfig(conn neatdb.ConnectionConfig) neatdb.ConnectionConfig {
+	if conn.Dsn == "" {
+		return conn
+	}
+	parsed, err := neatdb.ParseDSN(conn.Dsn)
+	if err != nil || parsed.Driver != conn.Driver {
+		return conn
+	}
+	if parsed.Host == "" && parsed.Database == "" {
+		return conn
+	}
+	return parsed
+}
+
+func tursoCacheEndpoint(identity string) string {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
 		return ""
 	}
-	return driverName + "\x00" + identity
+	if parsed, err := url.Parse(identity); err == nil && parsed.Hostname() != "" {
+		endpoint := parsed.Hostname()
+		if parsed.EscapedPath() != "" && parsed.EscapedPath() != "/" {
+			endpoint += parsed.EscapedPath()
+		}
+		return endpoint
+	}
+	path, _ := splitCachePathIdentity(identity)
+	return strings.TrimPrefix(strings.TrimPrefix(path, "turso://"), "libsql://")
+}
+
+// stableConnectionCacheIdentity returns the physical database identity used
+// for invalidation dependencies and the credential/settings identity used only
+// for result lookup. Keeping them separate lets credential rotation or
+// representation settings split cached representations without splitting write
+// invalidation for the same underlying database.
+func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string) (storage string, lookup string) {
+	switch conn.Driver {
+	case contractsdb.DriverSqlite:
+		identity := conn.Database
+		if identity == "" {
+			identity = conn.Dsn
+		}
+		if identity == "" {
+			identity = builtDSN
+		}
+		path, options := splitCachePathIdentity(identity)
+		if path == "" || strings.Contains(path, ":memory:") || strings.Contains(identity, "mode=memory") {
+			return "", ""
+		}
+		return string(conn.Driver) + "\x00" + path, options
+	case contractsdb.DriverTurso:
+		identity := conn.Database
+		if identity == "" {
+			identity = conn.Dsn
+		}
+		if identity == "" {
+			identity = builtDSN
+		}
+		endpoint := tursoCacheEndpoint(identity)
+		if endpoint == "" || strings.Contains(endpoint, ":memory:") {
+			return "", ""
+		}
+		_, options := splitCachePathIdentity(identity)
+		lookupParts := []string{options, conn.Username, conn.Password}
+		return string(conn.Driver) + "\x00" + endpoint, strings.Join(lookupParts, "\x00")
+	case contractsdb.DriverMysql, contractsdb.DriverPostgres, contractsdb.DriverSqlserver, contractsdb.DriverOracle:
+		identity := cacheConnectionConfig(conn)
+		if identity.Host == "" || identity.Database == "" {
+			return "", ""
+		}
+		storageParts := []string{
+			string(conn.Driver),
+			strings.ToLower(identity.Host),
+			fmt.Sprintf("%d", identity.Port),
+			identity.Database,
+			identity.Schema,
+		}
+		lookupParts := []string{
+			identity.Username,
+			identity.Password,
+			identity.Loc,
+			identity.Timezone,
+			identity.Charset,
+		}
+		return strings.Join(storageParts, "\x00"), strings.Join(lookupParts, "\x00")
+	default:
+		// In-process, file-backed, and opaque connection-string drivers cannot be
+		// distinguished reliably from their configuration, so they keep isolated
+		// per-instance namespaces.
+		return "", ""
+	}
 }
 
 // UseStableCacheNamespace sets the namespace derived from a physical connection identity when one can be determined.
-func (q *Query) UseStableCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) {
-	if namespace := stableConnectionCacheNamespace(conn, builtDSN); namespace != "" {
-		q.cacheNamespaceValue = namespace
+func (q *Query) UseStableCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) bool {
+	storage, lookup := stableConnectionCacheIdentity(conn, builtDSN)
+	if storage == "" {
+		return false
 	}
+	q.cacheNamespaceValue = storage
+	q.cacheLookupIdentity = lookup
+	return true
+}
+
+// DisableQueryCache prevents terminal reads from using the cache. It is used
+// for routed read/write configurations whose cache relationship cannot be
+// inferred safely.
+func (q *Query) DisableQueryCache() {
+	q.cacheDisabled = true
 }
 
 func (q *Query) cacheContext() context.Context {
@@ -266,7 +349,7 @@ func (q *Query) cacheContext() context.Context {
 	return context.Background()
 }
 
-func (q *Query) cacheNamespace() string {
+func (q *Query) cacheDependencyNamespace() string {
 	if q.cacheNamespaceOverride != "" {
 		return "override\x00" + q.cacheNamespaceOverride
 	}
@@ -276,17 +359,25 @@ func (q *Query) cacheNamespace() string {
 	return newCacheInstanceNamespace()
 }
 
-func (q *Query) cacheNamespaceID() string {
-	sum := sha256.Sum256([]byte(q.cacheNamespace()))
+func (q *Query) cacheLookupNamespace() string {
+	namespace := q.cacheDependencyNamespace()
+	if q.cacheLookupIdentity != "" {
+		namespace += "\x00lookup\x00" + q.cacheLookupIdentity
+	}
+	return namespace
+}
+
+func cacheNamespaceID(namespace string) string {
+	sum := sha256.Sum256([]byte(namespace))
 	return hex.EncodeToString(sum[:8])
 }
 
 func (q *Query) namespacedCacheKey(key string) string {
-	return "neat:cache:" + q.cacheNamespaceID() + ":key:" + key
+	return "neat:cache:" + cacheNamespaceID(q.cacheLookupNamespace()) + ":key:" + key
 }
 
 func (q *Query) namespacedCacheTag(tag string) string {
-	return "neat:cache:" + q.cacheNamespaceID() + ":tag:" + tag
+	return "neat:cache:" + cacheNamespaceID(q.cacheDependencyNamespace()) + ":tag:" + tag
 }
 
 func (q *Query) cacheTableTags() ([]string, bool) {
@@ -324,7 +415,7 @@ func cacheTableName(table string) string {
 
 func (q *Query) generatedCacheKey(sqlText string, args []any, dest any) string {
 	var material bytes.Buffer
-	material.WriteString(q.cacheNamespace())
+	material.WriteString(q.cacheLookupNamespace())
 	material.WriteByte(0)
 	material.WriteString(sqlText)
 	material.WriteByte(0)
@@ -345,7 +436,7 @@ func (q *Query) readCacheKey(sqlText string, args []any, dest any) string {
 }
 
 func (q *Query) canUseCache() bool {
-	if !q.cacheEnabled || q.cacheBackend == nil || q.tx != nil || q.lockForUpdate || q.sharedLock {
+	if !q.cacheEnabled || q.cacheDisabled || q.cacheBackend == nil || q.tx != nil || q.lockForUpdate || q.sharedLock {
 		return false
 	}
 	return len(q.withRelations) == 0 && len(q.withCountQueries) == 0 && len(q.withExistsQueries) == 0

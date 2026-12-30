@@ -131,7 +131,9 @@ func (q *Query) newQuery() *Query {
 	newQ.cacheDefaultTTL = q.cacheDefaultTTL
 	newQ.cacheWrites = q.cacheWrites
 	newQ.cacheNamespaceValue = q.cacheNamespaceValue
+	newQ.cacheLookupIdentity = q.cacheLookupIdentity
 	newQ.cacheNamespaceOverride = q.cacheNamespaceOverride
+	newQ.cacheDisabled = q.cacheDisabled
 	// Note: buildError is intentionally NOT copied to newQuery()
 	// newQuery() creates a fresh query without inheriting build errors
 	// Use Clone() to preserve buildError across query copies

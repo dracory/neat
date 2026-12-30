@@ -166,7 +166,7 @@ err = db.Query().Cache(time.Minute).CacheTags("users").Find(&users)
 err = db.Query().CacheInvalidateTags("users")
 ```
 
-Cached reads use a bounded in-memory backend by default. Successful model writes automatically invalidate entries tagged for their table; transactional writes invalidate after commit. Cache keys include a stable namespace derived from the configured connection, so multiple application instances using the same physical database and backend share entries and invalidation without colliding with other databases. Handles passed to `NewFromSQLDB` are isolated by default because their physical identity cannot be inferred reliably; pass `database.WithQueryCacheNamespace` to select a shared logical namespace explicitly. Configure a shared or external backend with `database.WithQueryCache`:
+`CacheInvalidate` removes the current credential/settings representation; use tags when invalidating manually across roles or credential rotations. Cached reads use a bounded in-memory backend by default. Successful model writes automatically invalidate entries tagged for their table; transactional writes invalidate after commit. Cache invalidation uses a stable physical database namespace where one can be inferred, while lookup keys also include credentials and result-affecting connection settings so roles, time zones, and credential rotations cannot serve the wrong representation. Handles passed to `NewFromSQLDB` are isolated by default because their physical identity cannot be inferred reliably; `database.WithQueryCacheNamespace` supplies the shared logical namespace for those handles. Configured read/write replica routing bypasses caching because replication relationships cannot be verified automatically. Configure a shared or external backend with `database.WithQueryCache`:
 
 ```go
 import (
@@ -194,7 +194,7 @@ client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
 backend := cache.NewRedis(client)
 ```
 
-Other cache stores can be integrated by implementing `database/cache.Backend`, including its atomic generation-checked publication contract. The built-in memory backend reclaims expired entries with timers and evicts least-recently-used entries at its bound; the Redis backend stores expiry-aware tag memberships and prunes expired members during cache activity. Publications are conditional on table/tag generations captured before the database read, preventing a concurrent write invalidation from being overwritten by a stale snapshot.
+Other cache stores can be integrated by implementing `database/cache.Backend`, including its atomic generation-checked publication contract. The built-in memory backend reclaims expired entries with timers and evicts least-recently-used entries at its bound; the Redis backend stores each payload and its tag identity in one Redis key, uses expiry-aware tag memberships, and prunes expired or empty tag records during cache activity. Publications are conditional on table/tag generations captured before the database read, preventing a concurrent write invalidation from being overwritten by a stale snapshot.
 
 For replay correctness, caching is skipped when the supplied slice, map, struct, or interface destination already contains caller-supplied state. Use a fresh zero-value destination for cacheable reads. Queries with eager-loaded relations, relation counts/existence, subqueries, unions, or untracked join tables are not cached.
 

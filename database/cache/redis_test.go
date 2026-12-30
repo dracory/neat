@@ -158,6 +158,78 @@ func TestRedisSetPrunesExpiredTagMembers(t *testing.T) {
 	}
 }
 
+func TestRedisInvalidateUnregistersEmptyTag(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+
+	if err := backend.Set(ctx, "key", []byte("value"), 0, []string{"group"}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	tagKey := backend.tagKey("group")
+	registered, err := client.SIsMember(ctx, backend.registryKey(), tagKey).Result()
+	if err != nil || !registered {
+		t.Fatalf("tag was not registered: %v %v", registered, err)
+	}
+	if err := backend.InvalidateTags(ctx, "group"); err != nil {
+		t.Fatalf("InvalidateTags failed: %v", err)
+	}
+	registered, err = client.SIsMember(ctx, backend.registryKey(), tagKey).Result()
+	if err != nil {
+		t.Fatalf("SIsMember failed: %v", err)
+	}
+	if registered {
+		t.Fatal("empty tag remained registered after invalidation")
+	}
+}
+
+func TestRedisDeleteUnregistersEmptyTag(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+
+	if err := backend.Set(ctx, "key", []byte("value"), 0, []string{"group"}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	if err := backend.Delete(ctx, "key"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	registered, err := client.SIsMember(ctx, backend.registryKey(), backend.tagKey("group")).Result()
+	if err != nil {
+		t.Fatalf("SIsMember failed: %v", err)
+	}
+	if registered {
+		t.Fatal("empty tag remained registered after delete")
+	}
+}
+
+func TestRedisPruneUnregistersEmptyTag(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+
+	if err := backend.Set(ctx, "key", []byte("value"), time.Minute, []string{"group"}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	tagKey := backend.tagKey("group")
+	if err := client.ZAdd(ctx, tagKey, redis.Z{Score: 1, Member: backend.entryKey("key")}).Err(); err != nil {
+		t.Fatalf("ZAdd expired score failed: %v", err)
+	}
+	if err := redisPruneTagScript.Run(ctx, client, []string{tagKey, backend.registryKey()}, "2").Err(); err != nil {
+		t.Fatalf("prune script failed: %v", err)
+	}
+	registered, err := client.SIsMember(ctx, backend.registryKey(), tagKey).Result()
+	if err != nil {
+		t.Fatalf("SIsMember failed: %v", err)
+	}
+	if registered {
+		t.Fatal("empty tag remained registered after pruning")
+	}
+}
+
 func TestRedisOverwriteRetiresOldTags(t *testing.T) {
 	_, backend := setupRedisCacheTest(t)
 	ctx := context.Background()

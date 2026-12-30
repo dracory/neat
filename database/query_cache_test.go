@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dracory/neat/database/cache"
+	neatdb "github.com/dracory/neat/database/db"
 	_ "modernc.org/sqlite"
 )
 
@@ -46,6 +47,50 @@ func TestQueryCacheNamespacesDistinctSQLiteFiles(t *testing.T) {
 	}
 }
 
+func TestQueryCacheNamespaceOverrideDoesNotMergeNamedConnections(t *testing.T) {
+	backend := cache.NewMemory()
+	dir := t.TempDir()
+	cfg := neatdb.DBConfig{
+		Default: "main",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"main":    {Driver: "sqlite", Database: filepath.Join(dir, "main.db")},
+			"archive": {Driver: "sqlite", Database: filepath.Join(dir, "archive.db")},
+		},
+	}
+	db, err := New(cfg, WithQueryCache(backend, time.Minute), WithQueryCacheNamespace("shared"), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	archive, err := db.Connection("archive")
+	if err != nil {
+		t.Fatalf("Connection failed: %v", err)
+	}
+
+	for _, item := range []struct {
+		database *Database
+		value    string
+	}{{db, "main"}, {archive, "archive"}} {
+		if _, err := item.database.Query().Exec("CREATE TABLE cache_named_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+			t.Fatalf("create table failed: %v", err)
+		}
+		if _, err := item.database.Query().Exec("INSERT INTO cache_named_test VALUES (1, ?)", item.value); err != nil {
+			t.Fatalf("insert failed: %v", err)
+		}
+	}
+
+	var mainRow, archiveRow map[string]any
+	if err := db.Query().Table("cache_named_test").Cache(time.Minute).First(&mainRow); err != nil {
+		t.Fatalf("main read failed: %v", err)
+	}
+	if err := archive.Query().Table("cache_named_test").Cache(time.Minute).First(&archiveRow); err != nil {
+		t.Fatalf("archive read failed: %v", err)
+	}
+	if mainRow["name"] != "main" || archiveRow["name"] != "archive" {
+		t.Fatalf("namespace override merged named databases: main=%v archive=%v", mainRow["name"], archiveRow["name"])
+	}
+}
+
 func TestQueryCacheSameSQLiteFileSharesInvalidation(t *testing.T) {
 	backend := cache.NewMemory()
 	dbPath := filepath.Join(t.TempDir(), "shared.db")
@@ -81,6 +126,58 @@ func TestQueryCacheSameSQLiteFileSharesInvalidation(t *testing.T) {
 	}
 	if refreshed["name"] != "after" {
 		t.Fatalf("same-database instance did not share table invalidation: %v", refreshed["name"])
+	}
+}
+
+func TestQueryCacheBypassesRoutedReplicas(t *testing.T) {
+	backend := cache.NewMemory()
+	dir := t.TempDir()
+	writePath := filepath.Join(dir, "primary.db")
+	readPath := filepath.Join(dir, "replica.db")
+	for _, item := range []struct {
+		path  string
+		value string
+	}{{writePath, "primary"}, {readPath, "replica"}} {
+		sqlDB, err := sql.Open("sqlite", item.path)
+		if err != nil {
+			t.Fatalf("sql.Open failed: %v", err)
+		}
+		if _, err := sqlDB.Exec("CREATE TABLE cache_replica_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+			t.Fatalf("create table failed: %v", err)
+		}
+		if _, err := sqlDB.Exec("INSERT INTO cache_replica_test VALUES (1, ?)", item.value); err != nil {
+			t.Fatalf("insert failed: %v", err)
+		}
+		if err := sqlDB.Close(); err != nil {
+			t.Fatalf("close failed: %v", err)
+		}
+	}
+
+	cfg := neatdb.DBConfig{
+		Default: "main",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"main": {
+				Driver:   "sqlite",
+				Database: writePath,
+				Read:     []neatdb.ReplicaConfig{{Database: readPath}},
+			},
+		},
+	}
+	db, err := New(cfg, WithQueryCache(backend, time.Minute), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	var row map[string]any
+	if err := db.Query().Table("cache_replica_test").Cache(time.Minute).First(&row); err != nil {
+		t.Fatalf("replica read failed: %v", err)
+	}
+	if row["name"] != "replica" {
+		t.Fatalf("read did not use configured replica: %v", row["name"])
+	}
+	if backend.Len() != 0 {
+		t.Fatal("routed replica read was cached")
 	}
 }
 

@@ -118,7 +118,9 @@ type Query struct {
 	cacheTags              []string
 	cacheWrites            *cacheWriteTracker
 	cacheNamespaceValue    string
+	cacheLookupIdentity    string
 	cacheNamespaceOverride string
+	cacheDisabled          bool
 	cacheReplaySafe        bool
 	cacheGenerations       map[string]uint64
 	cacheGenerationCapture bool

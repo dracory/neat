@@ -22,8 +22,9 @@ Add query result caching with TTL support.
 - Transactional writes defer cache invalidation until commit; rollback leaves existing entries intact.
 - Cached terminal reads include `First`, `Find`, `Get`, `Scan`, `Count`, `Exists`, `Sum`, `Avg`, `Min`, `Max`, `Value`, and `Pluck`.
 - `database/cache.Backend` is the pluggable backend interface, including generation-checked conditional publication. `database/cache.Memory` is the built-in bounded in-memory backend and the default when caching is requested. `database/cache.Redis` is the built-in shared Redis backend with expiry-aware tag indexes.
-- `database.WithQueryCache(backend, defaultTTL)` configures a shared backend and default TTL for a database instance. `database.WithQueryCacheNamespace(namespace)` overrides the logical database namespace when physical identity cannot be inferred or a deliberate shared/isolated namespace is needed.
-- Configured connections derive a stable cache namespace from their driver and database identity, so application instances sharing a physical database and backend can share invalidation. `NewFromSQLDB` handles are isolated by default because their physical identity cannot be inspected reliably.
+- `database.WithQueryCache(backend, defaultTTL)` configures a shared backend and default TTL for a database instance. `database.WithQueryCacheNamespace(namespace)` supplies the shared logical namespace for handles whose physical identity cannot be inferred.
+- Configured connections derive invalidation identity from their driver and physical database endpoint without authentication. Lookup keys additionally include credentials and result-affecting settings such as database role and time-zone/location settings, preventing cross-role or cross-representation reuse while preserving shared write invalidation across credential rotation. Named connections always derive independent physical identities when available rather than inheriting the default connection namespace. `NewFromSQLDB` handles are isolated by default because their physical identity cannot be inspected reliably.
+- Connections configured with read/write replica routing bypass cached reads because replication relationships cannot be verified automatically.
 - Cache publications capture dependency generations before reading the database and publish only if those generations are unchanged, preventing an in-flight stale read from republishing after concurrent invalidation.
 - Non-empty slices/maps, non-zero structs, and non-nil interface destinations bypass cache lookup and storage so caller-supplied state cannot become part of a cached payload.
 
@@ -75,10 +76,10 @@ type Backend interface {
 - Backend failures are logged and treated as cache misses; they do not replace database results with cache errors.
 - Entries are serialized with `encoding/gob` and checked against the destination type before use.
 - `cache.NewMemory()` is bounded to 1024 entries by default, uses least-recently-used eviction, and reclaims expired entries without requiring another lookup. `cache.NewMemoryWithLimit` tunes the bound.
-- Redis tag memberships carry expiry timestamps, are validated against reverse memberships before deletion, and expired memberships are pruned when tags are written/invalidated and periodically during other cache activity.
+- Redis stores each payload and its current tag identity in one Redis key so Redis eviction cannot separate them. Tag memberships carry expiry timestamps, are validated against that record before deletion, and expired memberships are pruned when tags are written/invalidated and periodically during other cache activity. Empty tag indexes are atomically unregistered after pruning, invalidation, deletion, and overwrite.
 - Queries using eager-loaded relations, relation counts/existence, subqueries, unions, or unidentifiable join tables are not cached because writes can span additional tables or additional result shapes.
 - Redis pruning is opportunistic rather than a background sweeper: idle expired members can remain in Redis until later cache activity touches or samples their tag.
-- Raw `Exec` statements cannot be mapped reliably to model tables, so callers should invalidate keys or tags manually after raw writes.
+- Raw `Exec` statements cannot be mapped reliably to model tables, so callers should invalidate keys or tags manually after raw writes. `CacheInvalidate` addresses the caller's current credential/settings representation; use `CacheInvalidateTags` when invalidating across roles or credential rotations.
 
 ## References
 

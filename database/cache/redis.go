@@ -21,20 +21,39 @@ const (
 )
 
 // redisSetScript validates dependency generations and atomically replaces an
-// entry and its tag memberships. Tag indexes are sorted sets whose positive
-// scores are expiry times in milliseconds; -1 means no expiry.
+// entry and its tag memberships. The payload and current tag identity live in
+// one Redis hash so eviction cannot remove one without the other. Tag indexes
+// are sorted sets whose positive scores are expiry times in milliseconds; -1
+// means no expiry.
 var redisSetScript = redis.NewScript(`
 local entry_key = KEYS[1]
-local entry_tags_key = KEYS[2]
-local registry_key = KEYS[3]
+local registry_key = KEYS[2]
 local value = ARGV[1]
 local ttl_ms = tonumber(ARGV[2])
 local tag_count = tonumber(ARGV[3])
 local generation_count = tonumber(ARGV[4])
+local tag_blob = ARGV[5]
+
+local function split_tags(blob)
+	local result = {}
+	if blob == false or blob == nil or blob == '' then
+		return result
+	end
+	for tag in string.gmatch(blob, '([^\n]+)') do
+		table.insert(result, tag)
+	end
+	return result
+end
+
+local function unregister_if_empty(tag_key)
+	if redis.call('ZCARD', tag_key) == 0 then
+		redis.call('SREM', registry_key, tag_key)
+	end
+end
 
 for i = 1, generation_count do
-	local generation_key = KEYS[3 + tag_count + i]
-	local expected = ARGV[4 + i]
+	local generation_key = KEYS[2 + tag_count + i]
+	local expected = ARGV[5 + i]
 	local actual = redis.call('GET', generation_key) or '0'
 	if actual ~= expected then
 		return 0
@@ -48,42 +67,49 @@ if ttl_ms > 0 then
 	expires_at_ms = now_ms + ttl_ms
 end
 
-for _, old_tag_key in ipairs(redis.call('SMEMBERS', entry_tags_key)) do
+for _, old_tag_key in ipairs(split_tags(redis.call('HGET', entry_key, 'tags'))) do
 	redis.call('ZREM', old_tag_key, entry_key)
+	unregister_if_empty(old_tag_key)
 end
-redis.call('DEL', entry_tags_key)
-
+redis.call('DEL', entry_key)
+redis.call('HSET', entry_key, 'payload', value, 'tags', tag_blob)
 if ttl_ms > 0 then
-	redis.call('SET', entry_key, value, 'PX', ttl_ms)
-else
-	redis.call('SET', entry_key, value)
+	redis.call('PEXPIRE', entry_key, ttl_ms)
 end
 
 for i = 1, tag_count do
-	local tag_key = KEYS[3 + i]
+	local tag_key = KEYS[2 + i]
 	redis.call('ZREMRANGEBYSCORE', tag_key, 0, now_ms)
 	redis.call('ZADD', tag_key, expires_at_ms, entry_key)
-	redis.call('SADD', entry_tags_key, tag_key)
 	redis.call('SADD', registry_key, tag_key)
-end
-
-if ttl_ms > 0 then
-	-- Keep the reverse index briefly longer than the value so invalidation can
-	-- still distinguish live memberships from stale members near expiry.
-	redis.call('PEXPIRE', entry_tags_key, ttl_ms + 1000)
 end
 return 1
 `)
 
 var redisDeleteScript = redis.NewScript(`
 local entry_key = KEYS[1]
-local entry_tags_key = KEYS[2]
+local registry_key = KEYS[2]
 local global_generation_key = KEYS[3]
-redis.call('INCR', global_generation_key)
-for _, tag_key in ipairs(redis.call('SMEMBERS', entry_tags_key)) do
-	redis.call('ZREM', tag_key, entry_key)
+
+local function split_tags(blob)
+	local result = {}
+	if blob == false or blob == nil or blob == '' then
+		return result
+	end
+	for tag in string.gmatch(blob, '([^\n]+)') do
+		table.insert(result, tag)
+	end
+	return result
 end
-redis.call('DEL', entry_tags_key, entry_key)
+
+redis.call('INCR', global_generation_key)
+for _, tag_key in ipairs(split_tags(redis.call('HGET', entry_key, 'tags'))) do
+	redis.call('ZREM', tag_key, entry_key)
+	if redis.call('ZCARD', tag_key) == 0 then
+		redis.call('SREM', registry_key, tag_key)
+	end
+end
+redis.call('DEL', entry_key)
 return 1
 `)
 
@@ -91,8 +117,24 @@ var redisInvalidateTagScript = redis.NewScript(`
 local tag_key = KEYS[1]
 local tag_generation_key = KEYS[2]
 local global_generation_key = KEYS[3]
-local entry_prefix = ARGV[1]
-local entry_tags_prefix = ARGV[2]
+local registry_key = KEYS[4]
+
+local function split_tags(blob)
+	local result = {}
+	if blob == false or blob == nil or blob == '' then
+		return result
+	end
+	for tag in string.gmatch(blob, '([^\n]+)') do
+		table.insert(result, tag)
+	end
+	return result
+end
+
+local function unregister_if_empty(index_key)
+	if redis.call('ZCARD', index_key) == 0 then
+		redis.call('SREM', registry_key, index_key)
+	end
+end
 
 redis.call('INCR', tag_generation_key)
 redis.call('INCR', global_generation_key)
@@ -103,17 +145,37 @@ redis.call('ZREMRANGEBYSCORE', tag_key, 0, now_ms)
 
 local entries = redis.call('ZRANGE', tag_key, 0, -1)
 for _, entry_key in ipairs(entries) do
-	local suffix = string.sub(entry_key, string.len(entry_prefix) + 1)
-	local entry_tags_key = entry_tags_prefix .. suffix
-	if redis.call('SISMEMBER', entry_tags_key, tag_key) == 1 then
-		for _, other_tag_key in ipairs(redis.call('SMEMBERS', entry_tags_key)) do
-			redis.call('ZREM', other_tag_key, entry_key)
+	local entry_tags = split_tags(redis.call('HGET', entry_key, 'tags'))
+	local belongs = false
+	for _, member_tag_key in ipairs(entry_tags) do
+		if member_tag_key == tag_key then
+			belongs = true
+			break
 		end
-		redis.call('DEL', entry_tags_key, entry_key)
+	end
+	if belongs then
+		for _, other_tag_key in ipairs(entry_tags) do
+			redis.call('ZREM', other_tag_key, entry_key)
+			unregister_if_empty(other_tag_key)
+		end
+		redis.call('DEL', entry_key)
 	end
 	redis.call('ZREM', tag_key, entry_key)
 end
+unregister_if_empty(tag_key)
 return #entries
+`)
+
+var redisPruneTagScript = redis.NewScript(`
+local tag_key = KEYS[1]
+local registry_key = KEYS[2]
+local now_ms = ARGV[1]
+redis.call('ZREMRANGEBYSCORE', tag_key, 0, now_ms)
+if redis.call('ZCARD', tag_key) == 0 then
+	redis.call('SREM', registry_key, tag_key)
+	return 0
+end
+return redis.call('ZCARD', tag_key)
 `)
 
 // Redis stores query cache entries in Redis. It is safe for concurrent use and
@@ -139,7 +201,7 @@ func NewRedis(client redis.UniversalClient, prefix ...string) *Redis {
 
 func (r *Redis) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	defer r.maybePruneExpiredTags(ctx)
-	value, err := r.client.Get(ctx, r.entryKey(key)).Bytes()
+	value, err := r.client.HGet(ctx, r.entryKey(key), "payload").Bytes()
 	if errors.Is(err, redis.Nil) {
 		return nil, false, nil
 	}
@@ -164,7 +226,7 @@ func (r *Redis) set(ctx context.Context, key string, value []byte, ttl time.Dura
 	defer r.maybePruneExpiredTags(ctx)
 	entryKey := r.entryKey(key)
 	tagKeys := deduplicatedRedisTagKeys(r, tags)
-	keys := []string{entryKey, r.entryTagsKey(key), r.registryKey()}
+	keys := []string{entryKey, r.registryKey()}
 	keys = append(keys, tagKeys...)
 
 	generationTags := make([]string, 0, len(expected))
@@ -179,7 +241,7 @@ func (r *Redis) set(ctx context.Context, key string, value []byte, ttl time.Dura
 	if ttl > 0 {
 		ttlMS = int64((ttl + time.Millisecond - 1) / time.Millisecond)
 	}
-	args := []any{value, ttlMS, len(tagKeys), len(generationTags)}
+	args := []any{value, ttlMS, len(tagKeys), len(generationTags), strings.Join(tagKeys, "\n")}
 	for _, tag := range generationTags {
 		args = append(args, strconv.FormatUint(expected[tag], 10))
 	}
@@ -192,7 +254,7 @@ func (r *Redis) set(ctx context.Context, key string, value []byte, ttl time.Dura
 
 func (r *Redis) Delete(ctx context.Context, key string) error {
 	defer r.maybePruneExpiredTags(ctx)
-	return redisDeleteScript.Run(ctx, r.client, []string{r.entryKey(key), r.entryTagsKey(key), r.generationKey(GlobalGenerationTag)}).Err()
+	return redisDeleteScript.Run(ctx, r.client, []string{r.entryKey(key), r.registryKey(), r.generationKey(GlobalGenerationTag)}).Err()
 }
 
 func (r *Redis) InvalidateTags(ctx context.Context, tags ...string) error {
@@ -201,8 +263,8 @@ func (r *Redis) InvalidateTags(ctx context.Context, tags ...string) error {
 		if tag == "" {
 			continue
 		}
-		keys := []string{r.tagKey(tag), r.generationKey(tag), r.generationKey(GlobalGenerationTag)}
-		if err := redisInvalidateTagScript.Run(ctx, r.client, keys, r.entryPrefix(), r.entryTagsPrefix()).Err(); err != nil {
+		keys := []string{r.tagKey(tag), r.generationKey(tag), r.generationKey(GlobalGenerationTag), r.registryKey()}
+		if err := redisInvalidateTagScript.Run(ctx, r.client, keys).Err(); err != nil {
 			return err
 		}
 	}
@@ -267,11 +329,9 @@ func (r *Redis) maybePruneExpiredTags(ctx context.Context) {
 		return
 	}
 	now := strconv.FormatInt(serverTime.UnixMilli(), 10)
-	pipe := r.client.Pipeline()
 	for _, tagKey := range tagKeys {
-		pipe.ZRemRangeByScore(ctx, tagKey, "0", now)
+		_ = redisPruneTagScript.Run(ctx, r.client, []string{tagKey, r.registryKey()}, now).Err()
 	}
-	_, _ = pipe.Exec(ctx)
 }
 
 func deduplicatedRedisTagKeys(r *Redis, tags []string) []string {
@@ -299,16 +359,8 @@ func (r *Redis) entryPrefix() string {
 	return r.namespace() + ":entry:"
 }
 
-func (r *Redis) entryTagsPrefix() string {
-	return r.namespace() + ":entry-tags:"
-}
-
 func (r *Redis) entryKey(key string) string {
 	return r.entryPrefix() + key
-}
-
-func (r *Redis) entryTagsKey(key string) string {
-	return r.entryTagsPrefix() + key
 }
 
 func (r *Redis) registryKey() string {

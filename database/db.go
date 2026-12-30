@@ -101,10 +101,11 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) Option
 }
 
 // WithQueryCacheNamespace sets the logical database namespace used in cache
-// keys. Use the same namespace for application instances sharing one physical
-// database and backend; use distinct namespaces for distinct databases. This
-// is especially important for NewFromSQLDB, where the physical database
-// identity cannot be inferred from the handle.
+// keys when physical identity cannot be inferred. Use the same namespace for
+// application instances sharing one physical database and backend; use distinct
+// namespaces for distinct databases. This is especially important for
+// NewFromSQLDB, where the physical database identity cannot be inferred from
+// the handle.
 func WithQueryCacheNamespace(namespace string) Option {
 	return func(o *options) {
 		o.cacheNamespace = namespace

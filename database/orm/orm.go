@@ -87,8 +87,9 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) OrmOpt
 }
 
 // WithQueryCacheNamespace sets the logical database namespace used in cache
-// keys. Use the same namespace for application instances sharing one physical
-// database and backend; use distinct namespaces for distinct databases.
+// keys when physical identity cannot be inferred. Use the same namespace for
+// application instances sharing one physical database and backend; use distinct
+// namespaces for distinct databases.
 func WithQueryCacheNamespace(namespace string) OrmOption {
 	return func(o *ormOptions) {
 		o.cacheNamespace = namespace
@@ -278,12 +279,15 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 	} else {
 		builtQuery = query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
 	}
-	builtQuery.UseStableCacheNamespace(connConfig, dsn)
-	if cacheNamespace != "" {
+	stableCacheNamespace := builtQuery.UseStableCacheNamespace(connConfig, dsn)
+	if cacheNamespace != "" && !stableCacheNamespace {
 		builtQuery.UseCacheNamespace(cacheNamespace)
 	}
 	if cacheBackend != nil {
 		builtQuery.UseCacheBackend(cacheBackend, cacheDefaultTTL)
+	}
+	if len(connConfig.Read) > 0 || len(connConfig.Write) > 0 {
+		builtQuery.DisableQueryCache()
 	}
 	return builtQuery, nil
 }
@@ -382,15 +386,14 @@ func createDriver(driverName database.Driver) driver.Driver {
 	}
 }
 
-func cacheConfigFromQuery(q contractsorm.Query) (querycache.Backend, time.Duration, string) {
+func cacheConfigFromQuery(q contractsorm.Query) (querycache.Backend, time.Duration) {
 	if configured, ok := q.(interface {
 		CacheBackend() querycache.Backend
 		CacheDefaultTTL() time.Duration
-		CacheNamespaceOverride() string
 	}); ok {
-		return configured.CacheBackend(), configured.CacheDefaultTTL(), configured.CacheNamespaceOverride()
+		return configured.CacheBackend(), configured.CacheDefaultTTL()
 	}
-	return nil, 0, ""
+	return nil, 0
 }
 
 func (r *Orm) Connection(name string) contractsorm.Orm {
@@ -405,8 +408,8 @@ func (r *Orm) Connection(name string) contractsorm.Orm {
 		return NewOrm(r.ctx, r.dbConfig, name, instance, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)
 	}
 
-	cacheBackend, cacheDefaultTTL, cacheNamespace := cacheConfigFromQuery(r.query)
-	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false, cacheBackend, cacheDefaultTTL, cacheNamespace)
+	cacheBackend, cacheDefaultTTL := cacheConfigFromQuery(r.query)
+	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false, cacheBackend, cacheDefaultTTL, "")
 	if err != nil || query == nil {
 		r.log.Errorf("[Orm] Init %s connection error: %v", name, err)
 		return NewOrm(r.ctx, r.dbConfig, name, nil, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)
