@@ -136,6 +136,38 @@ func TestQueryCacheSharedMemoryExplicitNamespaceSharesInvalidation(t *testing.T)
 	}
 }
 
+func TestQueryCacheQueryLevelConnectionUsesConfiguredNamespace(t *testing.T) {
+	backend := cache.NewMemory()
+	cfg := neatdb.DBConfig{
+		Default: "main",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"main":   {Driver: "sqlite", Database: filepath.Join(t.TempDir(), "main.db")},
+			"memory": {Driver: "sqlite", Dsn: "file:neat-query-level-shared-test?mode=memory&cache=shared"},
+		},
+	}
+	db, err := New(cfg, WithQueryCache(backend, time.Minute), WithQueryCacheNamespace("query-level-shared-memory"), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	memoryQuery := db.Query().Connection("memory")
+	if _, err := memoryQuery.Exec("CREATE TABLE cache_query_level_memory_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+	if _, err := memoryQuery.Exec("INSERT INTO cache_query_level_memory_test VALUES (1, 'before')"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	var row map[string]any
+	if err := db.Query().Connection("memory").Table("cache_query_level_memory_test").Cache(time.Minute).First(&row); err != nil {
+		t.Fatalf("cached read failed: %v", err)
+	}
+	if backend.Len() == 0 {
+		t.Fatal("query-level shared-memory connection did not populate the configured cache")
+	}
+}
+
 func TestQueryCacheNamespaceOverrideDoesNotMergeNamedConnections(t *testing.T) {
 	backend := cache.NewMemory()
 	dir := t.TempDir()

@@ -133,6 +133,7 @@ func (q *Query) newQuery() *Query {
 	newQ.cacheNamespaceValue = q.cacheNamespaceValue
 	newQ.cacheLookupIdentity = q.cacheLookupIdentity
 	newQ.cacheNamespaceOverride = q.cacheNamespaceOverride
+	newQ.cacheConfiguredNamespace = q.cacheConfiguredNamespace
 	newQ.cacheDisabled = q.cacheDisabled
 	newQ.cacheSharedMemory = q.cacheSharedMemory
 	// Note: buildError is intentionally NOT copied to newQuery()

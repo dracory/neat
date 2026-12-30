@@ -218,6 +218,12 @@ func (q *Query) UseCacheNamespace(namespace string) {
 	q.cacheNamespaceOverride = namespace
 }
 
+// UseConfiguredCacheNamespace records the configured fallback namespace without
+// overriding a stronger physical identity.
+func (q *Query) UseConfiguredCacheNamespace(namespace string) {
+	q.cacheConfiguredNamespace = namespace
+}
+
 // CacheNamespaceOverride returns the explicitly configured namespace, if any.
 func (q *Query) CacheNamespaceOverride() string {
 	return q.cacheNamespaceOverride

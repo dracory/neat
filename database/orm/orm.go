@@ -279,6 +279,9 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 	} else {
 		builtQuery = query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
 	}
+	if cacheNamespace != "" {
+		builtQuery.UseConfiguredCacheNamespace(cacheNamespace)
+	}
 	stableCacheNamespace := builtQuery.UseStableCacheNamespace(connConfig, dsn)
 	if cacheNamespace != "" && !stableCacheNamespace {
 		builtQuery.UseCacheNamespace(cacheNamespace)
@@ -309,6 +312,7 @@ func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driv
 
 	q := query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
 	if o.cacheNamespace != "" {
+		q.UseConfiguredCacheNamespace(o.cacheNamespace)
 		q.UseCacheNamespace(o.cacheNamespace)
 	}
 	if o.cacheBackend != nil {
