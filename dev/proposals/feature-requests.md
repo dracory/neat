@@ -17,11 +17,11 @@ This document is an index of proposed feature improvements for Neat ORM. Each fe
 
 ## Priority Matrix
 
-Updated November 29, 2026 to reflect current implementation status. A codebase audit on that date confirmed every status below — no proposal marked open or partial turned out to be secretly completed.
+Updated December 30, 2026 to reflect the completion of many-to-many relationships. A codebase audit on November 29, 2026 confirmed the other statuses below — no proposal marked open or partial turned out to be secretly completed.
 
 | # | Feature | Status | Priority | Impact | Effort | ROI |
 |---|---------|--------|----------|--------|--------|-----|
-| 1 | [ManyToMany Relationships](many-to-many-relationships.md) | Not Started | High | High | High | High |
+| 1 | [ManyToMany Relationships](completed/many-to-many-relationships.md) | Completed | — | — | — | — |
 | 2 | [Query Caching](query-caching.md) | Not Started | Medium | Medium | Medium | Medium |
 | 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
 | 4 | [Better Error Messages](completed/better-error-messages.md) | Completed | — | — | — | — |
@@ -56,7 +56,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 - [Snapshot Testing](snapshot-testing.md)
 
 ### Phase 2 (Core Features - Medium Effort, High Impact)
-- [ManyToMany Relationships](many-to-many-relationships.md)
+- ~~ManyToMany Relationships~~ — completed (moved to `completed/`)
 - [CLI Tools](cli-tools.md)
 - [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
 - [Validation](validation.md)
@@ -86,11 +86,10 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Open Questions
 
-1. Should we prioritize ManyToMany over Query Caching? — **Still open. ManyToMany remains the highest-impact missing feature.**
-2. Should CLI tools be part of core or a separate package? — **Still open.**
-3. What validation library should we use or build our own? — **Still open.**
-4. Should we support multiple cache backends out of the box? — **Still open.**
-5. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
+1. Should CLI tools be part of core or a separate package? — **Still open.**
+2. What validation library should we use or build our own? — **Still open.**
+3. Should we support multiple cache backends out of the box? — **Still open.**
+4. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
 
 ---
 

@@ -19,7 +19,7 @@ A powerful and elegant ORM (Object-Relational Mapping) library for Go, designed 
 - **Transactions**: Robust transaction support
 - **Observers**: Model lifecycle event system
 - **Soft Deletes**: Soft delete functionality with multiple strategies (NULL-based and max-date sentinel)
-- **Associations**: BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany relationships with eager and lazy loading
+- **Associations**: BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany relationships with eager and lazy loading
 - **Views**: Create, drop, and introspect database views via `CreateView`, `CreateViewRaw`, `DropView`, `DropViewIfExists`, `HasView` across all supported drivers
 - **Array-Backed Sources**: Query in-memory slices of structs or `[]map[string]any` as if they were database tables using `NewArraySourceFrom` — zero boilerplate, no custom `ArraySource` struct required
 - **CSVDB Driver**: Query a directory of CSV files on local disk (or an embedded `embed.FS` filesystem compiled into the Go binary) as if they were database tables — each `.csv` file becomes a table, with automatic type inference, BOM stripping, and bulk loading
@@ -269,13 +269,36 @@ type User struct {
 }
 
 // Eager loading
-db.Query().With("posts").Where("id", 1).First(&user)
+db.Query().With("Posts").Where("id", 1).First(&user)
 
 // Lazy loading
-db.Query().Load(&user, "posts")
+db.Query().Load(&user, "Posts")
 
 // Association operations
-db.Query().Association("posts").Append(&user, &post)
+db.Query().Model(&user).Association("Posts").Append(&post)
+```
+
+Many-to-many associations use a pivot table declared on the slice field:
+
+```go
+type Role struct {
+    ID   uint   `db:"id"`
+    Name string `db:"name"`
+}
+
+type User struct {
+    ID    uint   `db:"id"`
+    Name  string `db:"name"`
+    Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+}
+
+roles := db.Query().Model(&user).Association("Roles")
+err := roles.Attach(roleID)
+err = roles.Sync([]uint{roleID1, roleID2})
+err = roles.Detach(roleID)
+
+var users []User
+err = db.Query().Model(&User{}).With("Roles").Find(&users)
 ```
 
 ## Array-Backed Sources
@@ -753,7 +776,7 @@ Neat ORM is actively developed with the following features implemented:
 - ✅ Transaction support with savepoints and callbacks
 - ✅ Observer system for model events
 - ✅ Soft deletes with multiple strategies (NULL and Max-Date)
-- ✅ Associations (BelongsTo, HasMany, HasOne, Polymorphic)
+- ✅ Associations (BelongsTo, HasMany, HasOne, ManyToMany, Polymorphic)
 - ✅ View management (CreateView, CreateViewRaw, DropView, DropViewIfExists, HasView)
 - ✅ Array-backed sources (NewArraySourceFrom for struct and map slices)
 - ✅ CSVDB driver (query CSV directory as database with type inference)
@@ -766,7 +789,7 @@ Neat ORM is actively developed with the following features implemented:
 ### Planned Features
 
 - [ ] Additional migration drivers (SQL, custom drivers)
-- [ ] More relationship types (HasManyThrough, BelongsToMany)
+- [ ] More relationship types (HasManyThrough)
 - [ ] Query caching
 - [ ] Full-text search support
 - [ ] Scopes and global scopes

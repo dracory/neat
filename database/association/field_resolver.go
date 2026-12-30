@@ -39,6 +39,14 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 		return field, nil
 	}
 
+	// Try all-uppercase single-word initialisms (for example, uuid -> UUID)
+	if !strings.Contains(fieldName, "_") {
+		field = val.FieldByName(strings.ToUpper(fieldName))
+		if field.IsValid() {
+			return field, nil
+		}
+	}
+
 	// Try with uppercase ID suffix (e.g., "userid" -> "UserID")
 	if strings.HasSuffix(pascalCase, "Id") {
 		pascalCase = strings.TrimSuffix(pascalCase, "Id") + "ID"

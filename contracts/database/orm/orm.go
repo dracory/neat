@@ -1336,6 +1336,14 @@ type Association interface {
 	Clear() error
 	// Count returns the number of records in the association.
 	Count() int64
+	// Attach attaches related models or IDs through a many-to-many pivot table.
+	Attach(values ...any) error
+	// AttachWithPivot attaches one related model or ID with additional pivot data.
+	AttachWithPivot(value any, pivotData map[string]any) error
+	// Detach detaches related models or IDs through a many-to-many pivot table.
+	Detach(values ...any) error
+	// Sync synchronizes a many-to-many pivot table with the given models or IDs.
+	Sync(values ...any) error
 }
 
 type ConnectionModel interface {

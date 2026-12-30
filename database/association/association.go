@@ -115,6 +115,30 @@ func (a *Association) Count() int64 {
 	return 0
 }
 
+// Attach attaches related models or IDs through a many-to-many pivot table.
+// Only ManyToMany overrides this base implementation.
+func (a *Association) Attach(values ...any) error {
+	return fmt.Errorf("association type does not support attach, use a many-to-many association")
+}
+
+// AttachWithPivot attaches one related model or ID with additional pivot data.
+// Only ManyToMany overrides this base implementation.
+func (a *Association) AttachWithPivot(value any, pivotData map[string]any) error {
+	return fmt.Errorf("association type does not support pivot data, use a many-to-many association")
+}
+
+// Detach detaches related models or IDs through a many-to-many pivot table.
+// Only ManyToMany overrides this base implementation.
+func (a *Association) Detach(values ...any) error {
+	return fmt.Errorf("association type does not support detach, use a many-to-many association")
+}
+
+// Sync synchronizes a many-to-many pivot table with the given models or IDs.
+// Only ManyToMany overrides this base implementation.
+func (a *Association) Sync(values ...any) error {
+	return fmt.Errorf("association type does not support sync, use a many-to-many association")
+}
+
 // Query returns the underlying query instance.
 // This allows direct access to the query builder for custom operations.
 //

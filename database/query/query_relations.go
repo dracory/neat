@@ -52,8 +52,15 @@ func (q *Query) loadRelations(v reflect.Value) error {
 	return q.loadRelationsWithConn(v, q.readConn())
 }
 
-// inferTableName infers the table name from a struct type using snake_case and simple pluralization.
+// inferTableName infers the table name from a struct type using its TableName
+// method when available, then snake_case and simple pluralization.
 func inferTableName(relationType reflect.Type) string {
+	if relationType.Kind() == reflect.Struct {
+		zeroValue := reflect.New(relationType).Interface()
+		if tabler, ok := zeroValue.(interface{ TableName() string }); ok {
+			return tabler.TableName()
+		}
+	}
 	tableName := str.Of(relationType.Name()).Snake().String()
 	// Simple pluralization: add 's' if not already ending with 's'
 	if !strings.HasSuffix(tableName, "s") {
@@ -306,8 +313,22 @@ func (q *Query) loadRelationsWithConn(v reflect.Value, conn *sql.DB) error {
 			continue
 		}
 
-		// Handle has-many relationships (slice fields)
+		// Handle many-to-many and has-many relationships (slice fields)
 		if field.Kind() == reflect.Slice {
+			relationType := field.Type().Elem()
+			if relationType.Kind() == reflect.Pointer {
+				relationType = relationType.Elem()
+			}
+			if relationType.Kind() == reflect.Struct {
+				if cfg, ok := q.manyToManyConfigForRelation(v, relation, relationType); ok {
+					if err := q.loadManyToManyRelation(v, field, relation, cfg, conn); err != nil {
+						// Log error but continue with other relations
+						// This maintains backward compatibility while surfacing errors
+						continue
+					}
+					continue
+				}
+			}
 			if err := q.loadHasManyRelation(v, field, relation, conn); err != nil {
 				// Log error but continue with other relations
 				// This maintains backward compatibility while surfacing errors
@@ -539,13 +560,19 @@ func (q *Query) Association(assocName string) orm.Association {
 
 	// Determine relationship type based on field type
 	if field.Kind() == reflect.Slice {
-		// Check for PolymorphicHasMany
-		// The related model should have polymorphic_id and polymorphic_type fields
-		// We can detect this by checking if the field type has these fields
 		relationType := field.Type().Elem()
 		if relationType.Kind() == reflect.Pointer {
 			relationType = relationType.Elem()
 		}
+		if relationType.Kind() == reflect.Struct {
+			if cfg, ok := q.manyToManyConfigForRelation(v, assocName, relationType); ok {
+				return association.NewManyToManyFromConfig(q, q.model, assocName, cfg)
+			}
+		}
+
+		// Check for PolymorphicHasMany
+		// The related model should have polymorphic_id and polymorphic_type fields
+		// We can detect this by checking if the field type has these fields
 
 		if relationType.Kind() == reflect.Struct {
 			// Check if the related model has polymorphic fields

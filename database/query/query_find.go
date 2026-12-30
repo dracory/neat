@@ -1,6 +1,7 @@
 package query
 
 import (
+	"database/sql"
 	"fmt"
 	"reflect"
 	"time"
@@ -24,20 +25,40 @@ func (q *Query) Find(dest any, conds ...any) error {
 
 	// Build SELECT query
 	builder := NewBuilder(clone)
-	sql, args := builder.BuildSelect()
+	sqlStr, args := builder.BuildSelect()
 
 	start := time.Now()
 	ctx, cancel := clone.timeoutContext()
 	defer cancel()
-	// Execute query
-	if clone.tx != nil {
-		rows, err := clone.tx.QueryContext(ctx, sql, args...)
-		if err != nil {
-			return clone.failQuery(sql, args, start, fmt.Errorf("failed to execute query: %w", err))
+
+	scanAndLoad := func(rows *sql.Rows) error {
+		if err := clone.scanRows(rows, dest); err != nil {
+			_ = rows.Close()
+			return clone.failQueryResults(sqlStr, args, start, err)
 		}
-		defer func() { _ = rows.Close() }()
-		clone.logQuery(sql, args, start)
-		return clone.failQueryResults(sql, args, start, clone.scanRows(rows, dest))
+		_ = rows.Close()
+
+		// Load relations after rows are closed to avoid SQLite deadlock.
+		if len(clone.withRelations) > 0 {
+			destValue := reflect.ValueOf(dest)
+			if destValue.Kind() == reflect.Pointer {
+				destValue = destValue.Elem()
+			}
+			clone.initializeRelations(destValue)
+			if err := clone.loadRelations(destValue); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if clone.tx != nil {
+		rows, err := clone.tx.QueryContext(ctx, sqlStr, args...)
+		if err != nil {
+			return clone.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute query: %w", err))
+		}
+		clone.logQuery(sqlStr, args, start)
+		return scanAndLoad(rows)
 	}
 
 	dbConn, err := clone.ReadDB()
@@ -45,13 +66,12 @@ func (q *Query) Find(dest any, conds ...any) error {
 		return err
 	}
 
-	rows, err := dbConn.QueryContext(ctx, sql, args...)
+	rows, err := dbConn.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
-		return clone.failQuery(sql, args, start, fmt.Errorf("failed to execute query: %w", err))
+		return clone.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute query: %w", err))
 	}
-	defer func() { _ = rows.Close() }()
-	clone.logQuery(sql, args, start)
-	return clone.failQueryResults(sql, args, start, clone.scanRows(rows, dest))
+	clone.logQuery(sqlStr, args, start)
+	return scanAndLoad(rows)
 }
 
 // FindOrFail retrieves records matching the given conditions or returns an error if not found.

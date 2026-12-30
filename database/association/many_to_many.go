@@ -1,0 +1,872 @@
+package association
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dracory/neat/contracts/database/orm"
+	neatdriver "github.com/dracory/neat/database/driver"
+	"github.com/dracory/neat/support/str"
+)
+
+var safePivotColumnType = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\([0-9]+(,[0-9]+)?\))?( [A-Za-z][A-Za-z0-9_]*)*$`)
+
+// ManyToManyConfig contains the table and key configuration for a many-to-many relationship.
+type ManyToManyConfig struct {
+	PivotTable      string
+	ForeignPivotKey string
+	RelatedPivotKey string
+	LocalKey        string
+	RelatedKey      string
+	Timestamps      bool
+}
+
+// PivotColumn describes an additional column for EnsurePivotTable.
+type PivotColumn struct {
+	Name string
+	Type string
+}
+
+// ParseManyToManyTag parses a many-to-many relation tag.
+// Supported forms:
+//
+//	neat:"many_to_many:user_roles"
+//	neat:"many_to_many:user_roles;foreignPivotKey:user_id;relatedPivotKey:role_id;localKey:id;relatedKey:id"
+//
+// The many2many prefix is also accepted for familiarity with other ORMs.
+func ParseManyToManyTag(tag string) (ManyToManyConfig, bool) {
+	var cfg ManyToManyConfig
+	if tag == "" {
+		return cfg, false
+	}
+
+	parts := strings.Split(tag, ";")
+	first := strings.TrimSpace(parts[0])
+	prefix := ""
+	for _, candidate := range []string{"many_to_many:", "many2many:"} {
+		if strings.HasPrefix(first, candidate) {
+			prefix = candidate
+			break
+		}
+	}
+	if prefix == "" {
+		return cfg, false
+	}
+
+	cfg.PivotTable = strings.TrimSpace(strings.TrimPrefix(first, prefix))
+	for _, part := range parts[1:] {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), ":")
+		if !ok || key == "" {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch strings.ToLower(strings.ReplaceAll(key, "_", "")) {
+		case "pivottable":
+			cfg.PivotTable = value
+		case "foreignpivotkey":
+			cfg.ForeignPivotKey = value
+		case "relatedpivotkey":
+			cfg.RelatedPivotKey = value
+		case "localkey":
+			cfg.LocalKey = value
+		case "relatedkey":
+			cfg.RelatedKey = value
+		case "timestamps", "withtimestamps":
+			cfg.Timestamps = value == "" || value == "1" || strings.EqualFold(value, "true") || strings.EqualFold(value, "yes")
+		}
+	}
+
+	return cfg, true
+}
+
+// ManyToMany represents a many-to-many relationship through a pivot table.
+// The pivot table stores one row for each pair of parent and related keys.
+//
+// Example: A User has many Roles through user_roles.
+//   - users table has id primary key
+//   - roles table has id primary key
+//   - user_roles table has user_id and role_id pivot keys
+type ManyToMany struct {
+	*Association
+	pivotTable      string
+	foreignPivotKey string
+	relatedPivotKey string
+	localKey        string
+	relatedKey      string
+	timestamps      bool
+}
+
+// NewManyToMany creates a new ManyToMany association.
+// Empty key names are inferred using Neat conventions: local and related keys
+// default to id, and pivot keys default to <parent_type>_id and <related_type>_id.
+func NewManyToMany(query orm.Query, model any, association, pivotTable, foreignPivotKey, relatedPivotKey, localKey, relatedKey string) *ManyToMany {
+	m := &ManyToMany{
+		Association:     NewAssociation(query, model, association),
+		pivotTable:      pivotTable,
+		foreignPivotKey: foreignPivotKey,
+		relatedPivotKey: relatedPivotKey,
+		localKey:        localKey,
+		relatedKey:      relatedKey,
+	}
+	m.applyDefaults()
+	return m
+}
+
+// NewManyToManyFromConfig creates a many-to-many association from parsed configuration.
+func NewManyToManyFromConfig(query orm.Query, model any, association string, cfg ManyToManyConfig) *ManyToMany {
+	manyToMany := NewManyToMany(query, model, association, cfg.PivotTable, cfg.ForeignPivotKey, cfg.RelatedPivotKey, cfg.LocalKey, cfg.RelatedKey)
+	manyToMany.timestamps = cfg.Timestamps
+	return manyToMany
+}
+
+// WithPivotTimestamps makes future Attach and Sync operations write created_at and updated_at pivot columns.
+func (m *ManyToMany) WithPivotTimestamps() *ManyToMany {
+	m.timestamps = true
+	return m
+}
+
+// PivotTable returns the pivot table name.
+func (m *ManyToMany) PivotTable() string {
+	return m.pivotTable
+}
+
+// ForeignPivotKey returns the pivot column pointing at the parent model.
+func (m *ManyToMany) ForeignPivotKey() string {
+	return m.foreignPivotKey
+}
+
+// RelatedPivotKey returns the pivot column pointing at the related model.
+func (m *ManyToMany) RelatedPivotKey() string {
+	return m.relatedPivotKey
+}
+
+// LocalKey returns the parent model key column.
+func (m *ManyToMany) LocalKey() string {
+	return m.localKey
+}
+
+// RelatedKey returns the related model key column.
+func (m *ManyToMany) RelatedKey() string {
+	return m.relatedKey
+}
+
+// Find loads related models connected through the pivot table.
+func (m *ManyToMany) Find(out any, conds ...any) error {
+	outValue := reflect.ValueOf(out)
+	if outValue.Kind() != reflect.Pointer || outValue.IsNil() || outValue.Elem().Kind() != reflect.Slice {
+		return fmt.Errorf("many-to-many Find destination must be a pointer to a slice")
+	}
+
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+
+	relatedIDs, err := m.relatedIDs(localKeyValue)
+	if err != nil {
+		return err
+	}
+
+	if len(relatedIDs) == 0 {
+		outValue.Elem().Set(reflect.MakeSlice(outValue.Elem().Type(), 0, 0))
+		return nil
+	}
+
+	query := m.Query().Model(out).WhereIn(m.relatedKey, relatedIDs)
+	if len(conds) > 0 {
+		if condition, ok := conds[0].(string); ok && len(conds) > 1 {
+			query = query.Where(condition, conds[1:]...)
+		} else {
+			for _, cond := range conds {
+				query = query.Where(cond)
+			}
+		}
+	}
+
+	return query.Get(out)
+}
+
+// Attach attaches related models or IDs to the parent model through the pivot table.
+// Existing pivot rows are left unchanged.
+func (m *ManyToMany) Attach(values ...any) error {
+	values = expandVariadicValues(values)
+	if len(values) == 0 {
+		return fmt.Errorf("no values provided to attach")
+	}
+
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+
+	for _, value := range values {
+		relatedKeyValue, err := m.getRelatedKeyValue(value)
+		if err != nil {
+			return err
+		}
+		if err := m.attachOne(localKeyValue, relatedKeyValue, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AttachWithPivot attaches one related model or ID and writes additional pivot columns.
+func (m *ManyToMany) AttachWithPivot(value any, pivotData map[string]any) error {
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+	relatedKeyValue, err := m.getRelatedKeyValue(value)
+	if err != nil {
+		return err
+	}
+	return m.attachOne(localKeyValue, relatedKeyValue, pivotData)
+}
+
+// Append is an alias for Attach.
+func (m *ManyToMany) Append(values ...any) error {
+	return m.Attach(values...)
+}
+
+// Detach removes pivot rows for the given related models or IDs.
+func (m *ManyToMany) Detach(values ...any) error {
+	values = expandVariadicValues(values)
+	if len(values) == 0 {
+		return fmt.Errorf("no values provided to detach")
+	}
+
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+
+	relatedIDs := make([]any, 0, len(values))
+	for _, value := range values {
+		relatedKeyValue, err := m.getRelatedKeyValue(value)
+		if err != nil {
+			return err
+		}
+		relatedIDs = append(relatedIDs, normalizeKeyValue(relatedKeyValue))
+	}
+
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+	placeholders := make([]string, len(relatedIDs))
+	args := make([]any, 0, len(relatedIDs)+1)
+	args = append(args, localKeyValue)
+	for i, id := range relatedIDs {
+		placeholders[i] = m.placeholder(i + 2)
+		args = append(args, id)
+	}
+	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND %s IN (%s)",
+		m.pivotTable, m.foreignPivotKey, m.placeholder(1), m.relatedPivotKey, strings.Join(placeholders, ", "))
+	_, err = m.Query().Exec(sql, args...)
+	if err != nil {
+		return fmt.Errorf("failed to detach many-to-many values: %w", err)
+	}
+	return nil
+}
+
+// Delete is an alias for Detach.
+func (m *ManyToMany) Delete(values ...any) error {
+	return m.Detach(values...)
+}
+
+// Sync makes the pivot rows for the parent exactly match the given related models or IDs.
+// Passing no values clears the relationship.
+func (m *ManyToMany) Sync(values ...any) error {
+	values = expandVariadicValues(values)
+
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+
+	desired := make([]any, 0, len(values))
+	for _, value := range values {
+		relatedKeyValue, err := m.getRelatedKeyValue(value)
+		if err != nil {
+			return err
+		}
+		desired = append(desired, normalizeKeyValue(relatedKeyValue))
+	}
+
+	return m.Query().Transaction(func(tx orm.Query) error {
+		txManyToMany := *m
+		txManyToMany.Association = NewAssociation(tx, m.model, m.association)
+
+		existing, err := txManyToMany.relatedIDs(localKeyValue)
+		if err != nil {
+			return err
+		}
+
+		existingSet := make(map[string]any, len(existing))
+		for _, id := range existing {
+			existingSet[keyIdentity(id)] = id
+		}
+		desiredSet := make(map[string]any, len(desired))
+		for _, id := range desired {
+			desiredSet[keyIdentity(id)] = id
+		}
+
+		for key, id := range desiredSet {
+			if _, ok := existingSet[key]; ok {
+				continue
+			}
+			if err := txManyToMany.attachOne(localKeyValue, id, nil); err != nil {
+				return err
+			}
+		}
+
+		toDetach := make([]any, 0)
+		for key, id := range existingSet {
+			if _, ok := desiredSet[key]; !ok {
+				toDetach = append(toDetach, id)
+			}
+		}
+		if len(toDetach) > 0 {
+			return txManyToMany.Detach(toDetach...)
+		}
+		return nil
+	})
+}
+
+// Replace is an alias for Sync.
+func (m *ManyToMany) Replace(values ...any) error {
+	return m.Sync(values...)
+}
+
+// Clear removes all pivot rows for the parent model.
+func (m *ManyToMany) Clear() error {
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return fmt.Errorf("failed to get local key value: %w", err)
+	}
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s", m.pivotTable, m.foreignPivotKey, m.placeholder(1))
+	_, err = m.Query().Exec(sql, localKeyValue)
+	if err != nil {
+		return fmt.Errorf("failed to clear many-to-many association: %w", err)
+	}
+	return nil
+}
+
+// PivotRows returns the raw pivot rows for the parent model, including custom pivot columns.
+func (m *ManyToMany) PivotRows() ([]map[string]any, error) {
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get local key value: %w", err)
+	}
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return nil, err
+	}
+	sql := fmt.Sprintf("SELECT * FROM %s WHERE %s = %s", m.pivotTable, m.foreignPivotKey, m.placeholder(1))
+	var rows []map[string]any
+	if err := m.Query().Raw(sql, localKeyValue).Scan(&rows); err != nil {
+		return nil, fmt.Errorf("failed to load many-to-many pivot rows: %w", err)
+	}
+	for _, row := range rows {
+		for column, value := range row {
+			row[column] = normalizeKeyValue(value)
+		}
+	}
+	return rows, nil
+}
+
+// Count returns the number of pivot rows for the parent model.
+func (m *ManyToMany) Count() int64 {
+	localKeyValue, err := m.getLocalKeyValue()
+	if err != nil {
+		return 0
+	}
+	count, err := m.countPivotRows(localKeyValue, nil)
+	if err != nil {
+		return 0
+	}
+	return count
+}
+
+// EnsurePivotTable creates the pivot table when it does not already exist.
+// Additional columns may be supplied with database-native type names. The two
+// pivot keys form the composite primary key, which also prevents duplicates.
+func (m *ManyToMany) EnsurePivotTable(withTimestamps bool, additionalColumns ...PivotColumn) error {
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+
+	exists, err := m.pivotTableExists()
+	if err == nil && exists {
+		return nil
+	}
+
+	dialect := m.dialect()
+
+	localType, err := m.sqlKeyType(m.model, m.localKey, dialect)
+	if err != nil {
+		return err
+	}
+	relatedModel := m.zeroRelatedModel()
+	if relatedModel == nil {
+		return fmt.Errorf("could not infer related model type for many-to-many association %s", m.association)
+	}
+	relatedType, err := m.sqlKeyType(relatedModel, m.relatedKey, dialect)
+	if err != nil {
+		return err
+	}
+
+	definitions := []string{
+		fmt.Sprintf("%s %s NOT NULL", m.foreignPivotKey, localType),
+		fmt.Sprintf("%s %s NOT NULL", m.relatedPivotKey, relatedType),
+	}
+	seen := map[string]bool{
+		strings.ToLower(m.foreignPivotKey): true,
+		strings.ToLower(m.relatedPivotKey): true,
+	}
+	for _, column := range additionalColumns {
+		if !isValidIdentifier(column.Name) {
+			return fmt.Errorf("invalid pivot column identifier: %s", column.Name)
+		}
+		if seen[strings.ToLower(column.Name)] {
+			return fmt.Errorf("duplicate pivot column: %s", column.Name)
+		}
+		if !isSafeColumnType(column.Type) {
+			return fmt.Errorf("invalid pivot column type for %s", column.Name)
+		}
+		seen[strings.ToLower(column.Name)] = true
+		definitions = append(definitions, fmt.Sprintf("%s %s", column.Name, column.Type))
+	}
+	if withTimestamps {
+		timestampType := "DATETIME"
+		if dialect == "postgres" || dialect == "cockroachdb" || dialect == "oracle" {
+			timestampType = "TIMESTAMP"
+		}
+		if !seen["created_at"] {
+			definitions = append(definitions, "created_at "+timestampType)
+		}
+		if !seen["updated_at"] {
+			definitions = append(definitions, "updated_at "+timestampType)
+		}
+	}
+	definitions = append(definitions, fmt.Sprintf("PRIMARY KEY (%s, %s)", m.foreignPivotKey, m.relatedPivotKey))
+
+	sql := fmt.Sprintf("CREATE TABLE %s (%s)", m.pivotTable, strings.Join(definitions, ", "))
+	if _, err := m.Query().Exec(sql); err != nil {
+		return fmt.Errorf("failed to create pivot table %s: %w", m.pivotTable, err)
+	}
+	return nil
+}
+
+func (m *ManyToMany) applyDefaults() {
+	if m.localKey == "" {
+		m.localKey = "id"
+	}
+	if m.relatedKey == "" {
+		m.relatedKey = "id"
+	}
+	parentTypeName := m.modelTypeName(m.model)
+	if m.foreignPivotKey == "" && parentTypeName != "" {
+		m.foreignPivotKey = str.Of(parentTypeName).Snake().String() + "_id"
+	}
+	relationType := m.relationType()
+	if m.relatedPivotKey == "" && relationType != nil {
+		m.relatedPivotKey = str.Of(relationType.Name()).Snake().String() + "_id"
+	}
+	if m.pivotTable == "" && parentTypeName != "" && relationType != nil {
+		parent := str.Of(parentTypeName).Snake().String()
+		related := str.Of(relationType.Name()).Snake().String()
+		if !strings.HasSuffix(related, "s") {
+			related += "s"
+		}
+		m.pivotTable = parent + "_" + related
+	}
+}
+
+func (m *ManyToMany) modelTypeName(model any) string {
+	t := reflect.TypeOf(model)
+	if t == nil {
+		return ""
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Slice {
+		t = t.Elem()
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+	}
+	return t.Name()
+}
+
+func (m *ManyToMany) relationType() reflect.Type {
+	v := reflect.ValueOf(m.model)
+	if !v.IsValid() {
+		return nil
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return nil
+	}
+	field := v.FieldByName(m.association)
+	if !field.IsValid() {
+		return nil
+	}
+	t := field.Type()
+	if t.Kind() != reflect.Slice {
+		return nil
+	}
+	t = t.Elem()
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	return t
+}
+
+func (m *ManyToMany) zeroRelatedModel() any {
+	t := m.relationType()
+	if t == nil {
+		return nil
+	}
+	return reflect.New(t).Interface()
+}
+
+func (m *ManyToMany) getLocalKeyValue() (any, error) {
+	return keyValueFromModel(m.model, m.localKey, "local")
+}
+
+func (m *ManyToMany) getRelatedKeyValue(value any) (any, error) {
+	if isScalarKey(value) {
+		return normalizeKeyValue(value), nil
+	}
+	keyValue, err := keyValueFromModel(value, m.relatedKey, "related")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get related key value: %w", err)
+	}
+	return normalizeKeyValue(keyValue), nil
+}
+
+func keyValueFromModel(model any, key string, label string) (any, error) {
+	v := reflect.ValueOf(model)
+	if !v.IsValid() {
+		return nil, fmt.Errorf("%s key model is nil", label)
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil, fmt.Errorf("%s key model is nil", label)
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("%s key model is not a struct", label)
+	}
+	field, _ := getFieldByTagOrName(v, key)
+	if !field.IsValid() {
+		return nil, fmt.Errorf("%s key field %s not found", label, key)
+	}
+	if !field.CanInterface() {
+		return nil, fmt.Errorf("%s key field %s is not accessible", label, key)
+	}
+	value := field.Interface()
+	if value == nil {
+		return nil, fmt.Errorf("%s key field %s is zero", label, key)
+	}
+	if reflect.ValueOf(value).IsZero() {
+		return nil, fmt.Errorf("%s key field %s is zero", label, key)
+	}
+	return value, nil
+}
+
+func isScalarKey(value any) bool {
+	if value == nil {
+		return false
+	}
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	switch v.Kind() {
+	case reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	}
+	return false
+}
+
+func normalizeKeyValue(value any) any {
+	if value == nil {
+		return nil
+	}
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Pointer && !v.IsNil() {
+		v = v.Elem()
+		value = v.Interface()
+	}
+	if bytes, ok := value.([]byte); ok {
+		return string(bytes)
+	}
+	return value
+}
+
+func keyIdentity(value any) string {
+	value = normalizeKeyValue(value)
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		return "<nil>"
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return "s:" + v.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "n:" + strconv.FormatInt(v.Int(), 10)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "n:" + strconv.FormatUint(v.Uint(), 10)
+	}
+	return fmt.Sprintf("%T:%v", value, value)
+}
+
+func expandVariadicValues(values []any) []any {
+	if len(values) != 1 {
+		return values
+	}
+	v := reflect.ValueOf(values[0])
+	if !v.IsValid() {
+		return values
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return values
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return values
+	}
+	if v.Type().Elem().Kind() == reflect.Uint8 {
+		return values
+	}
+	expanded := make([]any, 0, v.Len())
+	for i := 0; i < v.Len(); i++ {
+		expanded = append(expanded, v.Index(i).Interface())
+	}
+	return expanded
+}
+
+func (m *ManyToMany) attachOne(localKeyValue, relatedKeyValue any, pivotData map[string]any) error {
+	exists, err := m.pivotRowExists(localKeyValue, relatedKeyValue)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+
+	row := map[string]any{
+		m.foreignPivotKey: localKeyValue,
+		m.relatedPivotKey: relatedKeyValue,
+	}
+	for key, value := range pivotData {
+		if strings.EqualFold(key, m.foreignPivotKey) || strings.EqualFold(key, m.relatedPivotKey) {
+			return fmt.Errorf("pivot data cannot override key column %s", key)
+		}
+		if !isValidIdentifier(key) {
+			return fmt.Errorf("invalid pivot column identifier: %s", key)
+		}
+		row[key] = value
+	}
+	if m.timestamps {
+		now := time.Now().UTC()
+		row["created_at"] = now
+		row["updated_at"] = now
+	}
+
+	columns := make([]string, 0, len(row))
+	for column := range row {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
+	placeholders := make([]string, len(columns))
+	args := make([]any, len(columns))
+	for i, column := range columns {
+		placeholders[i] = m.placeholder(i + 1)
+		args[i] = row[column]
+	}
+
+	sql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", m.pivotTable, strings.Join(columns, ", "), strings.Join(placeholders, ", "))
+	if _, err := m.Query().Exec(sql, args...); err != nil {
+		return fmt.Errorf("failed to attach many-to-many value: %w", err)
+	}
+	return nil
+}
+
+func (m *ManyToMany) relatedIDs(localKeyValue any) ([]any, error) {
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return nil, err
+	}
+	sql := fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s", m.relatedPivotKey, m.pivotTable, m.foreignPivotKey, m.placeholder(1))
+	var rows []map[string]any
+	if err := m.Query().Raw(sql, localKeyValue).Scan(&rows); err != nil {
+		return nil, fmt.Errorf("failed to load many-to-many pivot keys: %w", err)
+	}
+	ids := make([]any, 0, len(rows))
+	for _, row := range rows {
+		for _, value := range row {
+			ids = append(ids, normalizeKeyValue(value))
+		}
+	}
+	return ids, nil
+}
+
+func (m *ManyToMany) pivotRowExists(localKeyValue, relatedKeyValue any) (bool, error) {
+	count, err := m.countPivotRows(localKeyValue, relatedKeyValue)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (m *ManyToMany) countPivotRows(localKeyValue any, relatedKeyValue any) (int64, error) {
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return 0, err
+	}
+	sql := fmt.Sprintf("SELECT COUNT(*) AS aggregate_value FROM %s WHERE %s = %s", m.pivotTable, m.foreignPivotKey, m.placeholder(1))
+	args := []any{localKeyValue}
+	if relatedKeyValue != nil {
+		sql += fmt.Sprintf(" AND %s = %s", m.relatedPivotKey, m.placeholder(2))
+		args = append(args, relatedKeyValue)
+	}
+	var rows []map[string]any
+	if err := m.Query().Raw(sql, args...).Scan(&rows); err != nil {
+		return 0, fmt.Errorf("failed to count many-to-many pivot rows: %w", err)
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	for _, value := range rows[0] {
+		return numericValueToInt64(value)
+	}
+	return 0, nil
+}
+
+func numericValueToInt64(value any) (int64, error) {
+	value = normalizeKeyValue(value)
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		return 0, fmt.Errorf("count value is nil")
+	}
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return v.Int(), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return int64(v.Uint()), nil
+	case reflect.Float32, reflect.Float64:
+		return int64(v.Float()), nil
+	case reflect.String:
+		return strconv.ParseInt(v.String(), 10, 64)
+	}
+	return 0, fmt.Errorf("unsupported count value type %T", value)
+}
+
+func (m *ManyToMany) pivotTableExists() (bool, error) {
+	sql := fmt.Sprintf("SELECT %s FROM %s WHERE 1 = 0", m.foreignPivotKey, m.pivotTable)
+	var rows []map[string]any
+	if err := m.Query().Raw(sql).Scan(&rows); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *ManyToMany) sqlKeyType(model any, key string, dialect string) (string, error) {
+	v := reflect.ValueOf(model)
+	if !v.IsValid() {
+		return "", fmt.Errorf("key model is nil")
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			t := v.Type().Elem()
+			if t.Kind() == reflect.Struct {
+				v = reflect.New(t).Elem()
+			}
+		} else {
+			v = v.Elem()
+		}
+	}
+	if v.Kind() != reflect.Struct {
+		return "", fmt.Errorf("key model is not a struct")
+	}
+	field, _ := getFieldByTagOrName(v, key)
+	if !field.IsValid() {
+		return "", fmt.Errorf("key field %s not found for pivot table creation", key)
+	}
+	t := field.Type()
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if dialect == "oracle" {
+			return "NUMBER(19)", nil
+		}
+		return "BIGINT", nil
+	case reflect.String:
+		if dialect == "oracle" {
+			return "VARCHAR2(255)", nil
+		}
+		return "VARCHAR(255)", nil
+	}
+	return "", fmt.Errorf("unsupported key type %s for pivot table creation", t)
+}
+
+func isSafeColumnType(columnType string) bool {
+	return safePivotColumnType.MatchString(columnType)
+}
+
+func (m *ManyToMany) validatePivotIdentifiers() error {
+	for label, identifier := range map[string]string{
+		"pivot table":       m.pivotTable,
+		"foreign pivot key": m.foreignPivotKey,
+		"related pivot key": m.relatedPivotKey,
+	} {
+		if !isValidIdentifier(identifier) {
+			return fmt.Errorf("invalid %s identifier: %s", label, identifier)
+		}
+	}
+	return nil
+}
+
+func (m *ManyToMany) dialect() (dialect string) {
+	defer func() {
+		if recover() != nil {
+			dialect = ""
+		}
+	}()
+	return string(m.Query().Driver())
+}
+
+func (m *ManyToMany) placeholder(n int) string {
+	return neatdriver.GetPlaceholderFunc(m.dialect())(n)
+}
