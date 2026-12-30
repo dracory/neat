@@ -47,6 +47,95 @@ func TestQueryCacheNamespacesDistinctSQLiteFiles(t *testing.T) {
 	}
 }
 
+func TestQueryCacheSharedMemoryHandlesAlwaysReadCurrentRows(t *testing.T) {
+	backend := cache.NewMemory()
+	dsn := "file:neat-cache-shared-test?mode=memory&cache=shared"
+	cfg := neatdb.DBConfig{
+		Default: "first",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"first":  {Driver: "sqlite", Dsn: dsn},
+			"second": {Driver: "sqlite", Dsn: dsn},
+		},
+	}
+	first, err := New(cfg, WithQueryCache(backend, time.Minute), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := first.Connection("second")
+	if err != nil {
+		t.Fatalf("Connection failed: %v", err)
+	}
+
+	if _, err := first.Query().Exec("CREATE TABLE cache_shared_memory_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+	if _, err := first.Query().Exec("INSERT INTO cache_shared_memory_test VALUES (1, 'before')"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	var cached map[string]any
+	if err := first.Query().Table("cache_shared_memory_test").Cache(time.Minute).First(&cached); err != nil {
+		t.Fatalf("cached read failed: %v", err)
+	}
+	if _, err := second.Query().Table("cache_shared_memory_test").Where("id = ?", 1).Update(map[string]any{"name": "after"}); err != nil {
+		t.Fatalf("second handle update failed: %v", err)
+	}
+
+	var refreshed map[string]any
+	if err := first.Query().Table("cache_shared_memory_test").Cache(time.Minute).First(&refreshed); err != nil {
+		t.Fatalf("refreshed read failed: %v", err)
+	}
+	if refreshed["name"] != "after" {
+		t.Fatalf("shared memory cache served stale row: %v", refreshed["name"])
+	}
+}
+
+func TestQueryCacheSharedMemoryExplicitNamespaceSharesInvalidation(t *testing.T) {
+	backend := cache.NewMemory()
+	dsn := "file:neat-cache-shared-explicit-test?mode=memory&cache=shared"
+	open := func() *Database {
+		t.Helper()
+		cfg := neatdb.DBConfig{
+			Default: "default",
+			Connections: map[string]neatdb.ConnectionConfig{
+				"default": {Driver: "sqlite", Dsn: dsn},
+			},
+		}
+		db, err := New(cfg, WithQueryCache(backend, time.Minute), WithQueryCacheNamespace("shared-memory-test"), SkipPing())
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	first := open()
+	second := open()
+
+	if _, err := first.Query().Exec("CREATE TABLE cache_shared_memory_explicit_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+	if _, err := first.Query().Exec("INSERT INTO cache_shared_memory_explicit_test VALUES (1, 'before')"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	var cached map[string]any
+	if err := first.Query().Table("cache_shared_memory_explicit_test").Cache(time.Minute).First(&cached); err != nil {
+		t.Fatalf("cached read failed: %v", err)
+	}
+	if _, err := second.Query().Table("cache_shared_memory_explicit_test").Where("id = ?", 1).Update(map[string]any{"name": "after"}); err != nil {
+		t.Fatalf("second handle update failed: %v", err)
+	}
+
+	var refreshed map[string]any
+	if err := first.Query().Table("cache_shared_memory_explicit_test").Cache(time.Minute).First(&refreshed); err != nil {
+		t.Fatalf("refreshed read failed: %v", err)
+	}
+	if refreshed["name"] != "after" {
+		t.Fatalf("explicit shared-memory namespace did not invalidate cached row: %v", refreshed["name"])
+	}
+}
+
 func TestQueryCacheNamespaceOverrideDoesNotMergeNamedConnections(t *testing.T) {
 	backend := cache.NewMemory()
 	dir := t.TempDir()

@@ -105,7 +105,8 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) Option
 // application instances sharing one physical database and backend; use distinct
 // namespaces for distinct databases. This is especially important for
 // NewFromSQLDB, where the physical database identity cannot be inferred from
-// the handle.
+// the handle, and for shared in-memory SQLite databases whose lifetime is
+// managed outside Neat.
 func WithQueryCacheNamespace(namespace string) Option {
 	return func(o *options) {
 		o.cacheNamespace = namespace

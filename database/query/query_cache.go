@@ -270,6 +270,39 @@ func splitCachePathIdentity(identity string) (path string, options string) {
 	return identity, ""
 }
 
+func sqliteSharedMemoryCacheIdentity(identity string) bool {
+	path, rawOptions := splitCachePathIdentity(identity)
+	if rawOptions == "" {
+		return false
+	}
+	options, _ := url.ParseQuery(rawOptions)
+	if !strings.EqualFold(options.Get("cache"), "shared") {
+		return false
+	}
+	if strings.EqualFold(options.Get("mode"), "memory") {
+		return true
+	}
+	path = strings.TrimPrefix(path, "file:")
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	return path == ":memory:"
+}
+
+func connectionUsesSharedMemoryCache(conn neatdb.ConnectionConfig, builtDSN string) bool {
+	if conn.Driver != contractsdb.DriverSqlite && conn.Driver != contractsdb.DriverTurso {
+		return false
+	}
+	identity := conn.Dsn
+	if identity == "" {
+		identity = builtDSN
+	}
+	if identity == "" {
+		identity = conn.Database
+	}
+	return sqliteSharedMemoryCacheIdentity(identity)
+}
+
 func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
 	config := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: dsn}
 	slash := strings.LastIndex(dsn, "/")
@@ -505,6 +538,7 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 
 // UseStableCacheNamespace sets the namespace derived from a physical connection identity when one can be determined.
 func (q *Query) UseStableCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) bool {
+	q.cacheSharedMemory = connectionUsesSharedMemoryCache(conn, builtDSN)
 	storage, lookup := stableConnectionCacheIdentity(conn, builtDSN)
 	if storage == "" {
 		return false
@@ -623,6 +657,9 @@ func (q *Query) readCacheKey(sqlText string, args []any, dest any) string {
 
 func (q *Query) canUseCache() bool {
 	if !q.cacheEnabled || q.cacheDisabled || q.cacheBackend == nil || q.tx != nil || q.lockForUpdate || q.sharedLock {
+		return false
+	}
+	if q.cacheSharedMemory && q.cacheNamespaceOverride == "" {
 		return false
 	}
 	return len(q.withRelations) == 0 && len(q.withCountQueries) == 0 && len(q.withExistsQueries) == 0

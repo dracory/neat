@@ -393,3 +393,28 @@ func TestTursoTransportAliasesSharePhysicalIdentity(t *testing.T) {
 		t.Fatal("plain and TLS turso transports share identity")
 	}
 }
+
+func TestSQLiteSharedMemoryIdentityDetection(t *testing.T) {
+	shared := []string{
+		"file:orders?mode=memory&cache=shared",
+		"file::memory:?cache=shared",
+		"file:%3Amemory%3A?cache=shared",
+	}
+	for _, identity := range shared {
+		if !sqliteSharedMemoryCacheIdentity(identity) {
+			t.Fatalf("shared memory identity %q was not detected", identity)
+		}
+	}
+
+	private := []string{
+		":memory:",
+		"file:orders?mode=memory",
+		"file:orders?cache=shared",
+		"file:orders?mode=memory&cache=private",
+	}
+	for _, identity := range private {
+		if sqliteSharedMemoryCacheIdentity(identity) {
+			t.Fatalf("private identity %q was detected as shared memory", identity)
+		}
+	}
+}

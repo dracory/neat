@@ -121,6 +121,7 @@ type Query struct {
 	cacheLookupIdentity    string
 	cacheNamespaceOverride string
 	cacheDisabled          bool
+	cacheSharedMemory      bool
 	cacheReplaySafe        bool
 	cacheGenerations       map[string]uint64
 	cacheGenerationCapture bool
