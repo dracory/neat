@@ -273,6 +273,25 @@ users := usersAny.([]User)</code></pre>
         <li><a href="../examples/sugar-methods/README.md">Sugar Methods Example</a> - Working example demonstrating all sugar methods</li>
     </ul>
 
+    <h3>Query Result Caching</h3>
+
+    <p>Use <code>Cache</code> before a terminal read to store its result for a TTL. Cached reads use a bounded in-memory backend by default and can use Redis or a custom backend.</p>
+
+    <pre><code>// Generated key, explicit TTL
+var user User
+err := db.Query().Cache(5*time.Minute).Where("id", 1).First(&amp;user)
+
+// Custom key, explicit TTL
+err = db.Query().Cache("user:1", 10*time.Minute).Where("id", 1).First(&amp;user)
+err = db.Query().CacheInvalidate("user:1")
+
+// Tags for grouped invalidation
+var users []User
+err = db.Query().Cache(time.Minute).CacheTags("users").Find(&amp;users)
+err = db.Query().CacheInvalidateTags("users")</code></pre>
+
+    <p><code>Cache</code> supports <code>Cache()</code>, <code>Cache(ttl)</code>, <code>Cache(key)</code>, and <code>Cache(key, ttl)</code>. Successful model writes automatically invalidate entries tagged for their table; transactional writes invalidate after commit. Queries inside transactions, row-locking queries, replica-routed queries, queries using eager-loaded relations or relation counts/existence checks, subqueries, unions, and non-zero destinations are not cached. See <a href="query-caching.html">Query Caching</a> for backend configuration, cache identity, invalidation semantics, and operational limitations.</p>
+
     <h3>Selection Methods</h3>
 
     <pre><code>// Select specific columns
@@ -505,31 +524,31 @@ result, err := db.Query().Where("id", 1).HardDelete()</code></pre>
 
     <h3>Relationship Methods</h3>
 
-    <pre><code>// Eager load relationships
-db.Query().With("posts").Get(&amp;users)
+    <pre><code>// Eager load relationships (use the exported Go field name)
+db.Query().With("Posts").Get(&amp;users)
 
 // Eager load multiple relationships
-db.Query().With("posts", "comments").Get(&amp;users)
+db.Query().With("Posts").With("Comments").Get(&amp;users)
 
 // Exclude relationships
-db.Query().Without("posts").Get(&amp;users)
+db.Query().Without("Posts").Get(&amp;users)
 
 // Load relationship for model
 var user User
 db.Query().First(&amp;user)
-db.Query().Load(&amp;user, "posts")
+db.Query().Load(&amp;user, "Posts")
 
 // Load missing relationships
-db.Query().LoadMissing(&amp;user, "posts")
+db.Query().LoadMissing(&amp;user, "Posts")
 
 // Eager load relationship count
-db.Query().WithCount("posts").Get(&amp;users)
+db.Query().WithCount("Posts").Get(&amp;users)
 
 // Filter by relationship existence
-db.Query().WithExists("posts").Get(&amp;users)
+db.Query().WithExists("Posts").Get(&amp;users)
 
 // Get association instance
-assoc := db.Query().Model(&amp;user).Association("posts")</code></pre>
+assoc := db.Query().Model(&amp;user).Association("Posts")</code></pre>
 
     <h3>Chunking and Cursor</h3>
 

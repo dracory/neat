@@ -28,7 +28,7 @@
 
     <h1>Associations</h1>
 
-    <p>This document describes the model associations (relationships) in Neat ORM.</p>
+    <p>This document describes model associations (relationships) in Neat ORM.</p>
 
     <h2>Supported Relationships</h2>
 
@@ -36,6 +36,7 @@
         <li>BelongsTo</li>
         <li>HasMany</li>
         <li>HasOne</li>
+        <li>ManyToMany</li>
         <li>PolymorphicBelongsTo</li>
         <li>PolymorphicHasMany</li>
     </ul>
@@ -48,22 +49,22 @@
     ID     uint
     Title  string
     UserID uint
-    User   User // BelongsTo
+    User   *User `db:"-"` // BelongsTo
 }
 
 type User struct {
     ID    uint
     Name  string
-    Posts []Post // HasMany
+    Posts []Post `db:"-"` // HasMany
 }</code></pre>
 
     <h3>Querying BelongsTo</h3>
 
     <pre><code>// Eager load the relationship
-db.Query().With("user").Where("id", 1).First(&amp;post)
+db.Query().With("User").Where("id", 1).First(&amp;post)
 
 // Lazy load the relationship
-db.Query().Load(&amp;post, "user")</code></pre>
+db.Query().Load(&amp;post, "User")</code></pre>
 
     <h2>HasMany</h2>
 
@@ -72,23 +73,23 @@ db.Query().Load(&amp;post, "user")</code></pre>
     <pre><code>type User struct {
     ID    uint
     Name  string
-    Posts []Post // HasMany
+    Posts []Post `db:"-"` // HasMany
 }
 
 type Post struct {
     ID     uint
     Title  string
     UserID uint
-    User   User // BelongsTo
+    User   *User `db:"-"` // BelongsTo
 }</code></pre>
 
     <h3>Querying HasMany</h3>
 
     <pre><code>// Eager load the relationship
-db.Query().With("posts").Where("id", 1).First(&amp;user)
+db.Query().With("Posts").Where("id", 1).First(&amp;user)
 
 // Lazy load the relationship
-db.Query().Load(&amp;user, "posts")</code></pre>
+db.Query().Load(&amp;user, "Posts")</code></pre>
 
     <h2>HasOne</h2>
 
@@ -97,74 +98,175 @@ db.Query().Load(&amp;user, "posts")</code></pre>
     <pre><code>type User struct {
     ID      uint
     Name    string
-    Profile Profile // HasOne
+    Profile *Profile `db:"-"` // HasOne
 }
 
 type Profile struct {
     ID     uint
     UserID uint
     Bio    string
-    User   User // BelongsTo
+    User   *User `db:"-"` // BelongsTo
 }</code></pre>
 
     <h3>Querying HasOne</h3>
 
     <pre><code>// Eager load the relationship
-db.Query().With("profile").Where("id", 1).First(&amp;user)
+db.Query().With("Profile").Where("id", 1).First(&amp;user)
 
 // Lazy load the relationship
-db.Query().Load(&amp;user, "profile")</code></pre>
+db.Query().Load(&amp;user, "Profile")</code></pre>
+
+    <h2>ManyToMany</h2>
+
+    <p>A ManyToMany relationship connects two models through a pivot table. Declare the pivot table with a <code>neat</code> struct tag on the slice field and use <code>db:"-"</code> so the relation itself is not treated as a database column.</p>
+
+    <pre><code>type Role struct {
+    ID   uint   `db:"id"`
+    Name string `db:"name"`
+}
+
+type User struct {
+    ID    uint   `db:"id"`
+    Name  string `db:"name"`
+    Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+}</code></pre>
+
+    <p>The <code>many2many:</code> prefix is also accepted for familiarity with other ORMs.</p>
+
+    <h3>ManyToMany Operations</h3>
+
+    <pre><code>roles := db.Query().Model(&amp;user).Association("Roles")
+
+// Attach accepts IDs or model instances; existing pivot rows are left unchanged
+err := roles.Attach(roleID)
+err = roles.Attach(&amp;role)
+
+// Attach one related model with additional pivot data
+err = roles.AttachWithPivot(roleID, map[string]any{"assigned_by": "admin"})
+
+// Replace the parent's pivot rows with exactly these related IDs or models
+err = roles.Sync([]uint{roleID1, roleID2})
+
+// Detach selected related IDs or models
+err = roles.Detach(roleID)
+
+// Query, count, or clear the relationship
+var userRoles []Role
+err = roles.Find(&amp;userRoles)
+count := roles.Count()
+err = roles.Clear()</code></pre>
+
+    <p><code>Append</code>, <code>Delete</code>, and <code>Replace</code> are aliases for <code>Attach</code>, <code>Detach</code>, and <code>Sync</code>, preserving the common association vocabulary. <code>Sync</code> runs in a transaction, accepts variadic IDs/models or a single slice, removes duplicates, and serializes replacements for the same parent row.</p>
+
+    <h3>Eager and Lazy ManyToMany Loading</h3>
+
+    <pre><code>// Eager load roles through the pivot table
+var users []User
+err := db.Query().Model(&amp;User{}).With("Roles").Find(&amp;users)
+
+// Lazy load roles for an existing model
+err = db.Query().Load(&amp;user, "Roles")</code></pre>
+
+    <p>Relationship reads run inside the active transaction when one exists, apply the related model's soft-delete and global-scope rules, and keep optional <code>OR</code> constraints grouped inside the mandatory pivot-membership filter.</p>
+
+    <h3>Custom Keys and Tag Configuration</h3>
+
+    <p>The minimal tag uses conventional keys:</p>
+
+    <pre><code>Roles []Role `db:"-" neat:"many_to_many:user_roles"`</code></pre>
+
+    <p>Optional semicolon-delimited settings override those conventions:</p>
+
+    <pre><code>Groups []Group `db:"-" neat:"many_to_many:account_groups;foreignPivotKey:account_uuid;relatedPivotKey:group_uuid;localKey:uuid;relatedKey:uuid;timestamps:true"`</code></pre>
+
+    <p>Defaults are:</p>
+
+    <ul>
+        <li><code>localKey</code>: <code>id</code></li>
+        <li><code>relatedKey</code>: <code>id</code></li>
+        <li><code>foreignPivotKey</code>: parent type snake case plus <code>_id</code> (for example, <code>user_id</code>)</li>
+        <li><code>relatedPivotKey</code>: related type snake case plus <code>_id</code> (for example, <code>role_id</code>)</li>
+        <li>Pivot table: parent type plus pluralized related type when omitted from constructor configuration (for example, <code>user_roles</code>)</li>
+    </ul>
+
+    <h3>Pivot Schema and Pivot Metadata</h3>
+
+    <p><code>EnsurePivotTable</code> creates a pivot table with a composite primary key and optional timestamps or custom columns:</p>
+
+    <pre><code>import "github.com/dracory/neat/database/association"
+
+manyToMany := roles.(*association.ManyToMany)
+err := manyToMany.EnsurePivotTable(
+    true,
+    association.PivotColumn{Name: "assigned_by", Type: "VARCHAR(100)"},
+)</code></pre>
+
+    <p>When <code>timestamps:true</code> is present in the tag, or <code>WithPivotTimestamps()</code> is called, attach operations write <code>created_at</code> and <code>updated_at</code> pivot columns.</p>
+
+    <pre><code>manyToMany.WithPivotTimestamps()
+err := manyToMany.AttachWithPivot(roleID, map[string]any{"assigned_by": "admin"})
+
+// Read raw pivot rows, including custom metadata
+rows, err := manyToMany.PivotRows()</code></pre>
+
+    <p>Pivot SQL validates identifiers, binds all values, and uses dialect-aware placeholders. Key comparison normalizes numeric driver types, so database driver representations such as SQLite <code>int64</code> synchronize correctly with Go <code>uint</code> IDs.</p>
 
     <h2>Eager Loading</h2>
 
-    <p>Eager loading allows you to load relationships with the main model to avoid N+1 query problems:</p>
+    <p>Eager loading loads relationships with the main model to avoid N+1 query problems:</p>
 
     <pre><code>// Single relationship
-db.Query().With("posts").Where("id", 1).First(&amp;user)
+db.Query().With("Posts").Where("id", 1).First(&amp;user)
 
 // Multiple relationships
-db.Query().With("posts").With("profile").Where("id", 1).First(&amp;user)
+db.Query().With("Posts").With("Profile").Where("id", 1).First(&amp;user)
 
-// Nested relationships
-db.Query().With("posts.comments").Where("id", 1).First(&amp;user)</code></pre>
+// Constrain an eager-loaded relationship
+db.Query().With("Posts", func(q orm.Query) orm.Query {
+    return q.Where("published", true)
+}).Where("id", 1).First(&amp;user)</code></pre>
+
+    <p>Relationship names are the exported Go field names (for example, <code>Posts</code>, not <code>posts</code>).</p>
 
     <h2>Lazy Loading</h2>
 
-    <p>Lazy loading allows you to load relationships on demand:</p>
+    <p>Lazy loading loads relationships on demand:</p>
 
     <pre><code>// Load relationship after fetching the model
-db.Query().First(&amp;user, 1)
-db.Query().Load(&amp;user, "posts")
+db.Query().Where("id", 1).First(&amp;user)
+db.Query().Load(&amp;user, "Posts")
 
-// Load multiple relationships
-db.Query().Load(&amp;user, "posts", "profile")</code></pre>
+// Load another relationship
+db.Query().Load(&amp;user, "Profile")</code></pre>
 
     <h2>Association Operations</h2>
+
+    <p>Association instances are bound to a parent model through <code>Model(&amp;user)</code>. Pass only the related values to association operations.</p>
 
     <h3>Append</h3>
 
     <pre><code>// Add a related model
-db.Query().Association("posts").Append(&amp;user, &amp;post)</code></pre>
+err := db.Query().Model(&amp;user).Association("Posts").Append(&amp;post)</code></pre>
 
     <h3>Replace</h3>
 
     <pre><code>// Replace all related models
-db.Query().Association("posts").Replace(&amp;user, &amp;newPosts)</code></pre>
+err := db.Query().Model(&amp;user).Association("Posts").Replace(&amp;post1, &amp;post2)</code></pre>
 
     <h3>Delete</h3>
 
     <pre><code>// Remove a related model
-db.Query().Association("posts").Delete(&amp;user, &amp;post)</code></pre>
+err := db.Query().Model(&amp;user).Association("Posts").Delete(&amp;post)</code></pre>
 
     <h3>Clear</h3>
 
     <pre><code>// Remove all related models
-db.Query().Association("posts").Clear(&amp;user)</code></pre>
+err := db.Query().Model(&amp;user).Association("Posts").Clear()</code></pre>
 
     <h3>Count</h3>
 
     <pre><code>// Count related models
-count := db.Query().Association("posts").Count(&amp;user)</code></pre>
+count := db.Query().Model(&amp;user).Association("Posts").Count()</code></pre>
 
     <h2>Polymorphic Relationships</h2>
 
@@ -173,11 +275,11 @@ count := db.Query().Association("posts").Count(&amp;user)</code></pre>
     <h3>PolymorphicBelongsTo</h3>
 
     <pre><code>type Comment struct {
-    ID            uint
-    Body          string
-    CommentableID uint
+    ID              uint
+    Body            string
+    CommentableID   uint
     CommentableType string
-    Commentable   polymorphic.Commentable // PolymorphicBelongsTo
+    Commentable     polymorphic.Commentable // PolymorphicBelongsTo
 }
 
 // Can belong to Post or User
@@ -204,7 +306,7 @@ type Post struct {
 
     <h2 id="concrete-types">Concrete Association Types</h2>
 
-    <p>The <code>database/association</code> package exports concrete types for each relationship kind. Each one wraps the base <code>Association</code> and provides the same <code>Find</code>, <code>Append</code>, <code>Replace</code>, <code>Delete</code>, <code>Clear</code>, and <code>Count</code> operations, with relationship-specific key resolution.</p>
+    <p>The <code>database/association</code> package exports concrete types for each relationship kind. Each one wraps the base <code>Association</code> and provides relationship-specific key resolution. ManyToMany additionally exposes pivot-specific operations.</p>
 
     <h3>Association (base)</h3>
 
@@ -214,13 +316,17 @@ type Post struct {
 
 func NewAssociation(query contractsorm.Query, model any, association string) *Association
 
-// Methods available on every association type:
+// Methods available through the association contract:
 func (a *Association) Find(out any, conds ...any) error
 func (a *Association) Append(values ...any) error
 func (a *Association) Replace(values ...any) error
 func (a *Association) Delete(values ...any) error
 func (a *Association) Clear() error
 func (a *Association) Count() int64
+func (a *Association) Attach(values ...any) error
+func (a *Association) AttachWithPivot(value any, pivotData map[string]any) error
+func (a *Association) Detach(values ...any) error
+func (a *Association) Sync(values ...any) error
 func (a *Association) Query() contractsorm.Query
 func (a *Association) Model() any
 func (a *Association) AssociationName() string</code></pre>
@@ -257,6 +363,18 @@ func NewHasOne(query contractsorm.Query, model any, association, foreignKey, loc
 func NewHasMany(query contractsorm.Query, model any, association, foreignKey, localKey string) *HasMany</code></pre>
 
     <p>Resolves the related children via <code>foreignKey</code> on each child matching <code>localKey</code> on the parent.</p>
+
+    <h3>ManyToMany</h3>
+
+    <pre><code>type ManyToMany struct {
+    *Association
+    // contains filtered or unexported fields
+}
+
+func NewManyToMany(query contractsorm.Query, model any, association, pivotTable, foreignPivotKey, relatedPivotKey, localKey, relatedKey string) *ManyToMany
+func NewManyToManyFromConfig(query contractsorm.Query, model any, association string, cfg ManyToManyConfig) *ManyToMany</code></pre>
+
+    <p>Resolves related models through a pivot table and exposes <code>Attach</code>, <code>AttachWithPivot</code>, <code>Detach</code>, <code>Sync</code>, <code>PivotRows</code>, <code>EnsurePivotTable</code>, and <code>WithPivotTimestamps</code>.</p>
 
     <h3>PolymorphicBelongsTo</h3>
 
