@@ -152,6 +152,8 @@ func (q *Query) Connection(name string) orm.Query {
 	connectionQuery.cacheBackend = q.cacheBackend
 	connectionQuery.cacheDefaultTTL = q.cacheDefaultTTL
 	connectionQuery.cacheWrites = q.cacheWrites
+	connectionQuery.cacheNamespaceOverride = q.cacheNamespaceOverride
+	connectionQuery.UseStableCacheNamespace(connCfg, dsn)
 	return connectionQuery
 }
 

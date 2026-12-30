@@ -110,13 +110,18 @@ type Query struct {
 	populatedTables map[string]bool
 
 	// Query result cache state
-	cacheBackend    cache.Backend
-	cacheDefaultTTL time.Duration
-	cacheEnabled    bool
-	cacheKey        string
-	cacheTTL        time.Duration
-	cacheTags       []string
-	cacheWrites     *cacheWriteTracker
+	cacheBackend           cache.Backend
+	cacheDefaultTTL        time.Duration
+	cacheEnabled           bool
+	cacheKey               string
+	cacheTTL               time.Duration
+	cacheTags              []string
+	cacheWrites            *cacheWriteTracker
+	cacheNamespaceValue    string
+	cacheNamespaceOverride string
+	cacheReplaySafe        bool
+	cacheGenerations       map[string]uint64
+	cacheGenerationCapture bool
 }
 
 // countQuery represents a count subquery for eager loading.

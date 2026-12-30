@@ -49,6 +49,70 @@ func TestMemoryTTL(t *testing.T) {
 	}
 }
 
+func TestMemoryConditionalPublication(t *testing.T) {
+	ctx := context.Background()
+	backend := NewMemory()
+	generations, err := backend.Generations(ctx, GlobalGenerationTag, "table")
+	if err != nil {
+		t.Fatalf("Generations failed: %v", err)
+	}
+	if err := backend.InvalidateTags(ctx, "table"); err != nil {
+		t.Fatalf("InvalidateTags failed: %v", err)
+	}
+	published, err := backend.SetIfGenerations(ctx, "key", []byte("value"), 0, []string{"table"}, generations)
+	if err != nil {
+		t.Fatalf("SetIfGenerations failed: %v", err)
+	}
+	if published {
+		t.Fatal("stale generation was published")
+	}
+
+	generations, _ = backend.Generations(ctx, GlobalGenerationTag, "table")
+	published, err = backend.SetIfGenerations(ctx, "key", []byte("value"), 0, []string{"table"}, generations)
+	if err != nil {
+		t.Fatalf("fresh SetIfGenerations failed: %v", err)
+	}
+	if !published {
+		t.Fatal("fresh generation was not published")
+	}
+}
+
+func TestMemoryExpiryReclaimsEntryWithoutLookup(t *testing.T) {
+	backend := NewMemory()
+	if err := backend.Set(context.Background(), "key", []byte("value"), 10*time.Millisecond, []string{"tag"}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		backend.mu.Lock()
+		count := len(backend.entries)
+		tagCount := len(backend.tagIndex)
+		backend.mu.Unlock()
+		if count == 0 && tagCount == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("expired entry and tag membership were not reclaimed")
+}
+
+func TestMemoryEvictsLeastRecentlyUsedEntry(t *testing.T) {
+	ctx := context.Background()
+	backend := NewMemoryWithLimit(2)
+	_ = backend.Set(ctx, "one", []byte("1"), 0, nil)
+	_ = backend.Set(ctx, "two", []byte("2"), 0, nil)
+	if _, found, _ := backend.Get(ctx, "one"); !found {
+		t.Fatal("one missing before eviction")
+	}
+	_ = backend.Set(ctx, "three", []byte("3"), 0, nil)
+	if _, found, _ := backend.Get(ctx, "two"); found {
+		t.Fatal("least recently used entry was not evicted")
+	}
+	if _, found, _ := backend.Get(ctx, "one"); !found {
+		t.Fatal("recently used entry was evicted")
+	}
+}
+
 func TestMemoryInvalidateTags(t *testing.T) {
 	ctx := context.Background()
 	backend := NewMemory()

@@ -3,6 +3,7 @@ package query
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/gob"
@@ -14,8 +15,10 @@ import (
 	"sync"
 	"time"
 
+	contractsdb "github.com/dracory/neat/contracts/database"
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/database/cache"
+	neatdb "github.com/dracory/neat/database/db"
 )
 
 const defaultQueryCacheTTL = 5 * time.Minute
@@ -198,6 +201,64 @@ func (q *Query) CacheDefaultTTL() time.Duration {
 	return q.cacheDefaultTTL
 }
 
+// UseCacheNamespace sets the logical database namespace used in cache keys.
+// Applications sharing one backend across processes should use the same stable
+// namespace for the same physical database and different namespaces for
+// different databases.
+func (q *Query) UseCacheNamespace(namespace string) {
+	q.cacheNamespaceOverride = namespace
+}
+
+// CacheNamespaceOverride returns the explicitly configured namespace, if any.
+func (q *Query) CacheNamespaceOverride() string {
+	return q.cacheNamespaceOverride
+}
+
+func newCacheInstanceNamespace() string {
+	var randomness [16]byte
+	if _, err := rand.Read(randomness[:]); err == nil {
+		return "instance:" + hex.EncodeToString(randomness[:])
+	}
+	return fmt.Sprintf("instance:%d", time.Now().UnixNano())
+}
+
+func stableConnectionCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) string {
+	driverName := string(conn.Driver)
+	identity := conn.Dsn
+	if identity == "" {
+		identity = builtDSN
+	}
+
+	switch conn.Driver {
+	case contractsdb.DriverSqlite, contractsdb.DriverTurso:
+		if strings.Contains(identity, ":memory:") || strings.Contains(conn.Database, ":memory:") || conn.Database == "" && identity == "" {
+			return ""
+		}
+		if identity == "" {
+			identity = conn.Database
+		}
+	case contractsdb.DriverMysql, contractsdb.DriverPostgres, contractsdb.DriverSqlserver, contractsdb.DriverOracle, contractsdb.DriverAztables:
+		if conn.Dsn == "" {
+			if conn.Host == "" || conn.Database == "" {
+				return ""
+			}
+			identity = fmt.Sprintf("%s:%d/%s/%s", conn.Host, conn.Port, conn.Database, conn.Schema)
+		}
+	default:
+		// In-process array/file-backed drivers cannot be distinguished reliably
+		// from their configuration, so they keep isolated per-instance namespaces.
+		return ""
+	}
+	return driverName + "\x00" + identity
+}
+
+// UseStableCacheNamespace sets the namespace derived from a physical connection identity when one can be determined.
+func (q *Query) UseStableCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) {
+	if namespace := stableConnectionCacheNamespace(conn, builtDSN); namespace != "" {
+		q.cacheNamespaceValue = namespace
+	}
+}
+
 func (q *Query) cacheContext() context.Context {
 	if q.ctx != nil {
 		return q.ctx
@@ -206,13 +267,13 @@ func (q *Query) cacheContext() context.Context {
 }
 
 func (q *Query) cacheNamespace() string {
-	databaseName := ""
-	if q.dbConfig != nil {
-		if conn, ok := q.dbConfig.Connections[q.connection]; ok {
-			databaseName = conn.Database
-		}
+	if q.cacheNamespaceOverride != "" {
+		return "override\x00" + q.cacheNamespaceOverride
 	}
-	return q.connection + "\x00" + databaseName
+	if q.cacheNamespaceValue != "" {
+		return q.cacheNamespaceValue
+	}
+	return newCacheInstanceNamespace()
 }
 
 func (q *Query) cacheNamespaceID() string {
@@ -284,11 +345,70 @@ func (q *Query) readCacheKey(sqlText string, args []any, dest any) string {
 }
 
 func (q *Query) canUseCache() bool {
-	return q.cacheEnabled && q.cacheBackend != nil && q.tx == nil && !q.lockForUpdate && !q.sharedLock
+	if !q.cacheEnabled || q.cacheBackend == nil || q.tx != nil || q.lockForUpdate || q.sharedLock {
+		return false
+	}
+	return len(q.withRelations) == 0 && len(q.withCountQueries) == 0 && len(q.withExistsQueries) == 0
+}
+
+// cacheDestinationReplaySafe reports whether a cached result can reproduce the
+// normal scan exactly. Non-zero structs and non-empty slices/maps can contain
+// caller-supplied state, so those requests fall back to the database instead
+// of caching or serving a potentially contaminated snapshot. Scalars are safe
+// because aggregate scans overwrite them completely.
+func cacheDestinationReplaySafe(dest any) bool {
+	v := reflect.ValueOf(dest)
+	if !v.IsValid() || v.Kind() != reflect.Pointer || v.IsNil() {
+		return false
+	}
+	v = v.Elem()
+	switch v.Kind() {
+	case reflect.Slice, reflect.Map:
+		return v.Len() == 0
+	case reflect.Struct:
+		return v.IsZero()
+	case reflect.Interface:
+		return v.IsNil()
+	default:
+		return true
+	}
+}
+
+func (q *Query) cacheEntryTags(sqlText string) ([]string, bool) {
+	tableTags, tablesKnown := q.cacheTableTags()
+	if !tablesKnown || !cacheSQLHasTrackableTables(sqlText) {
+		return nil, false
+	}
+	tags := make([]string, 0, len(q.cacheTags)+len(tableTags))
+	tags = append(tags, tableTags...)
+	for _, tag := range q.cacheTags {
+		tags = append(tags, q.namespacedCacheTag(tag))
+	}
+	return tags, true
+}
+
+func (q *Query) prepareCachePublication(sqlText string) {
+	q.cacheGenerations = nil
+	q.cacheGenerationCapture = false
+	tags, trackable := q.cacheEntryTags(sqlText)
+	if !trackable {
+		return
+	}
+	dependencyTags := append([]string{cache.GlobalGenerationTag}, tags...)
+	generations, err := q.cacheBackend.Generations(q.cacheContext(), dependencyTags...)
+	if err != nil {
+		q.logCacheWarning("query cache generation read failed: %v", err)
+		return
+	}
+	q.cacheGenerations = generations
+	q.cacheGenerationCapture = true
 }
 
 func (q *Query) loadCachedResult(sqlText string, args []any, dest any) bool {
-	if !q.canUseCache() {
+	q.cacheReplaySafe = q.canUseCache() && cacheDestinationReplaySafe(dest)
+	q.cacheGenerationCapture = false
+	q.cacheGenerations = nil
+	if !q.cacheReplaySafe {
 		return false
 	}
 	key := q.readCacheKey(sqlText, args, dest)
@@ -298,6 +418,7 @@ func (q *Query) loadCachedResult(sqlText string, args []any, dest any) bool {
 		return false
 	}
 	if !found {
+		q.prepareCachePublication(sqlText)
 		return false
 	}
 	if err := decodeCachedQueryResult(payload, dest); err != nil {
@@ -305,13 +426,14 @@ func (q *Query) loadCachedResult(sqlText string, args []any, dest any) bool {
 		if deleteErr := q.cacheBackend.Delete(q.cacheContext(), key); deleteErr != nil {
 			q.logCacheWarning("query cache delete failed: %v", deleteErr)
 		}
+		q.prepareCachePublication(sqlText)
 		return false
 	}
 	return true
 }
 
 func (q *Query) storeCachedResult(sqlText string, args []any, dest any) {
-	if !q.canUseCache() || len(q.withRelations) > 0 || len(q.withCountQueries) > 0 || len(q.withExistsQueries) > 0 {
+	if !q.canUseCache() || !q.cacheReplaySafe {
 		return
 	}
 	payload, err := encodeCachedQueryResult(dest)
@@ -319,16 +441,15 @@ func (q *Query) storeCachedResult(sqlText string, args []any, dest any) {
 		q.logCacheWarning("query result could not be cached: %v", err)
 		return
 	}
-	tableTags, tablesKnown := q.cacheTableTags()
-	if !tablesKnown || !cacheSQLHasTrackableTables(sqlText) {
+	tags, trackable := q.cacheEntryTags(sqlText)
+	if !trackable {
 		return
 	}
-	tags := make([]string, 0, len(q.cacheTags)+len(tableTags))
-	tags = append(tags, tableTags...)
-	for _, tag := range q.cacheTags {
-		tags = append(tags, q.namespacedCacheTag(tag))
+	key := q.readCacheKey(sqlText, args, dest)
+	if !q.cacheGenerationCapture {
+		return
 	}
-	if err := q.cacheBackend.Set(q.cacheContext(), q.readCacheKey(sqlText, args, dest), payload, q.cacheTTL, tags); err != nil {
+	if _, err := q.cacheBackend.SetIfGenerations(q.cacheContext(), key, payload, q.cacheTTL, tags, q.cacheGenerations); err != nil {
 		q.logCacheWarning("query cache write failed: %v", err)
 	}
 }

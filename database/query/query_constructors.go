@@ -27,23 +27,24 @@ func NewQuery(ctx context.Context, db *sql.DB, drv driver.Driver, connection str
 	}
 
 	return &Query{
-		ctx:             ctx,
-		db:              db,
-		readDB:          nil,
-		writeDB:         nil,
-		driver:          drv,
-		connection:      connection,
-		dbConfig:        dbConfig,
-		log:             log,
-		enableLog:       false,
-		queryLog:        &[]orm.QueryLog{},
-		modelToObserver: make([]orm.ModelToObserver, 0),
-		withoutEvents:   false,
-		dispatcher:      observer.NewDispatcher(log),
-		debugState:      debugState,
-		cacheBackend:    cache.NewMemory(),
-		cacheDefaultTTL: defaultQueryCacheTTL,
-		cacheWrites:     newCacheWriteTracker(),
+		ctx:                 ctx,
+		db:                  db,
+		readDB:              nil,
+		writeDB:             nil,
+		driver:              drv,
+		connection:          connection,
+		dbConfig:            dbConfig,
+		log:                 log,
+		enableLog:           false,
+		queryLog:            &[]orm.QueryLog{},
+		modelToObserver:     make([]orm.ModelToObserver, 0),
+		withoutEvents:       false,
+		dispatcher:          observer.NewDispatcher(log),
+		debugState:          debugState,
+		cacheBackend:        cache.NewMemory(),
+		cacheDefaultTTL:     defaultQueryCacheTTL,
+		cacheWrites:         newCacheWriteTracker(),
+		cacheNamespaceValue: newCacheInstanceNamespace(),
 	}
 }
 
@@ -129,6 +130,8 @@ func (q *Query) newQuery() *Query {
 	newQ.cacheBackend = q.cacheBackend
 	newQ.cacheDefaultTTL = q.cacheDefaultTTL
 	newQ.cacheWrites = q.cacheWrites
+	newQ.cacheNamespaceValue = q.cacheNamespaceValue
+	newQ.cacheNamespaceOverride = q.cacheNamespaceOverride
 	// Note: buildError is intentionally NOT copied to newQuery()
 	// newQuery() creates a fresh query without inheriting build errors
 	// Use Clone() to preserve buildError across query copies

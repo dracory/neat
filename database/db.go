@@ -46,6 +46,7 @@ type options struct {
 	driver          contractsdb.Driver
 	cacheBackend    querycache.Backend
 	cacheDefaultTTL time.Duration
+	cacheNamespace  string
 }
 
 // WithContext sets the context for the database.
@@ -96,6 +97,17 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) Option
 	return func(o *options) {
 		o.cacheBackend = backend
 		o.cacheDefaultTTL = defaultTTL
+	}
+}
+
+// WithQueryCacheNamespace sets the logical database namespace used in cache
+// keys. Use the same namespace for application instances sharing one physical
+// database and backend; use distinct namespaces for distinct databases. This
+// is especially important for NewFromSQLDB, where the physical database
+// identity cannot be inferred from the handle.
+func WithQueryCacheNamespace(namespace string) Option {
+	return func(o *options) {
+		o.cacheNamespace = namespace
 	}
 }
 
@@ -169,7 +181,7 @@ func New(cfg db.DBConfig, opts ...Option) (*Database, error) {
 	// Initialize ORM
 	ormInstance, err := databaseorm.BuildOrm(database.ctx, database.config, database.config.Default, database.logger, func() {
 		// Refresh function - for now a no-op
-	}, databaseorm.WithSkipPing(o.skipPing), databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL))
+	}, databaseorm.WithSkipPing(o.skipPing), databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ORM: %w", err)
 	}
@@ -297,7 +309,7 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 		seeder:   databaseseeder.NewRunner(),
 	}
 
-	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {}, databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL))
+	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {}, databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ORM from *sql.DB: %w", err)
 	}

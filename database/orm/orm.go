@@ -68,6 +68,7 @@ type ormOptions struct {
 	skipPing        bool
 	cacheBackend    querycache.Backend
 	cacheDefaultTTL time.Duration
+	cacheNamespace  string
 }
 
 // WithSkipPing sets whether to skip the database ping during initialization.
@@ -82,6 +83,15 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) OrmOpt
 	return func(o *ormOptions) {
 		o.cacheBackend = backend
 		o.cacheDefaultTTL = defaultTTL
+	}
+}
+
+// WithQueryCacheNamespace sets the logical database namespace used in cache
+// keys. Use the same namespace for application instances sharing one physical
+// database and backend; use distinct namespaces for distinct databases.
+func WithQueryCacheNamespace(namespace string) OrmOption {
+	return func(o *ormOptions) {
+		o.cacheNamespace = namespace
 	}
 }
 
@@ -103,7 +113,7 @@ func BuildOrm(ctx context.Context, dbConfig *db.DBConfig, connection string, log
 	}
 
 	// Build query for the connection
-	query, err := buildQuery(ctx, dbConfig, connection, log, drivers, dbConnections, o.skipPing, o.cacheBackend, o.cacheDefaultTTL)
+	query, err := buildQuery(ctx, dbConfig, connection, log, drivers, dbConnections, o.skipPing, o.cacheBackend, o.cacheDefaultTTL, o.cacheNamespace)
 	if err != nil {
 		return NewOrm(ctx, dbConfig, connection, nil, nil, log, nil, refresh, drivers, dbConnections), err
 	}
@@ -116,7 +126,7 @@ func BuildOrm(ctx context.Context, dbConfig *db.DBConfig, connection string, log
 }
 
 // buildQuery builds a query instance for the given connection.
-func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, log log.Log, drivers map[string]driver.Driver, dbConnections map[string]*sql.DB, skipPing bool, cacheBackend querycache.Backend, cacheDefaultTTL time.Duration) (contractsorm.Query, error) {
+func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, log log.Log, drivers map[string]driver.Driver, dbConnections map[string]*sql.DB, skipPing bool, cacheBackend querycache.Backend, cacheDefaultTTL time.Duration, cacheNamespace string) (contractsorm.Query, error) {
 	connConfig, ok := dbConfig.Connections[connection]
 	if !ok {
 		return nil, fmt.Errorf("connection %s not found in configuration", connection)
@@ -268,6 +278,10 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 	} else {
 		builtQuery = query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
 	}
+	builtQuery.UseStableCacheNamespace(connConfig, dsn)
+	if cacheNamespace != "" {
+		builtQuery.UseCacheNamespace(cacheNamespace)
+	}
 	if cacheBackend != nil {
 		builtQuery.UseCacheBackend(cacheBackend, cacheDefaultTTL)
 	}
@@ -290,6 +304,9 @@ func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driv
 	}
 
 	q := query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
+	if o.cacheNamespace != "" {
+		q.UseCacheNamespace(o.cacheNamespace)
+	}
 	if o.cacheBackend != nil {
 		q.UseCacheBackend(o.cacheBackend, o.cacheDefaultTTL)
 	}
@@ -365,14 +382,15 @@ func createDriver(driverName database.Driver) driver.Driver {
 	}
 }
 
-func cacheConfigFromQuery(q contractsorm.Query) (querycache.Backend, time.Duration) {
+func cacheConfigFromQuery(q contractsorm.Query) (querycache.Backend, time.Duration, string) {
 	if configured, ok := q.(interface {
 		CacheBackend() querycache.Backend
 		CacheDefaultTTL() time.Duration
+		CacheNamespaceOverride() string
 	}); ok {
-		return configured.CacheBackend(), configured.CacheDefaultTTL()
+		return configured.CacheBackend(), configured.CacheDefaultTTL(), configured.CacheNamespaceOverride()
 	}
-	return nil, 0
+	return nil, 0, ""
 }
 
 func (r *Orm) Connection(name string) contractsorm.Orm {
@@ -387,8 +405,8 @@ func (r *Orm) Connection(name string) contractsorm.Orm {
 		return NewOrm(r.ctx, r.dbConfig, name, instance, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)
 	}
 
-	cacheBackend, cacheDefaultTTL := cacheConfigFromQuery(r.query)
-	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false, cacheBackend, cacheDefaultTTL)
+	cacheBackend, cacheDefaultTTL, cacheNamespace := cacheConfigFromQuery(r.query)
+	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false, cacheBackend, cacheDefaultTTL, cacheNamespace)
 	if err != nil || query == nil {
 		r.log.Errorf("[Orm] Init %s connection error: %v", name, err)
 		return NewOrm(r.ctx, r.dbConfig, name, nil, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)

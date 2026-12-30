@@ -81,6 +81,83 @@ func TestRedisInvalidateTags(t *testing.T) {
 	}
 }
 
+func TestRedisConditionalPublication(t *testing.T) {
+	_, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+
+	generations, err := backend.Generations(ctx, GlobalGenerationTag, "table")
+	if err != nil {
+		t.Fatalf("Generations failed: %v", err)
+	}
+	if err := backend.InvalidateTags(ctx, "table"); err != nil {
+		t.Fatalf("InvalidateTags failed: %v", err)
+	}
+	published, err := backend.SetIfGenerations(ctx, "key", []byte("value"), 0, []string{"table"}, generations)
+	if err != nil {
+		t.Fatalf("SetIfGenerations failed: %v", err)
+	}
+	if published {
+		t.Fatal("stale generation was published")
+	}
+
+	generations, _ = backend.Generations(ctx, GlobalGenerationTag, "table")
+	published, err = backend.SetIfGenerations(ctx, "key", []byte("value"), 0, []string{"table"}, generations)
+	if err != nil {
+		t.Fatalf("fresh SetIfGenerations failed: %v", err)
+	}
+	if !published {
+		t.Fatal("fresh generation was not published")
+	}
+}
+
+func TestRedisExpiredTagDoesNotDeleteReusedKey(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+
+	if err := backend.Set(ctx, "key", []byte("old"), time.Minute, []string{"old-tag"}); err != nil {
+		t.Fatalf("Set old failed: %v", err)
+	}
+	server.FastForward(2 * time.Minute)
+	if err := backend.Set(ctx, "key", []byte("new"), 0, []string{"new-tag"}); err != nil {
+		t.Fatalf("Set new failed: %v", err)
+	}
+	if err := backend.InvalidateTags(ctx, "old-tag"); err != nil {
+		t.Fatalf("InvalidateTags failed: %v", err)
+	}
+	value, found, err := backend.Get(ctx, "key")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if !found || string(value) != "new" {
+		t.Fatalf("stale tag deleted reused key %q found=%v", value, found)
+	}
+}
+
+func TestRedisSetPrunesExpiredTagMembers(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+
+	if err := backend.Set(ctx, "expired", []byte("old"), time.Minute, []string{"group"}); err != nil {
+		t.Fatalf("Set expired failed: %v", err)
+	}
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+	if err := client.ZAdd(ctx, backend.tagKey("group"), redis.Z{Score: 1, Member: backend.entryKey("expired")}).Err(); err != nil {
+		t.Fatalf("ZAdd expired score failed: %v", err)
+	}
+	if err := backend.Set(ctx, "live", []byte("new"), 0, []string{"group"}); err != nil {
+		t.Fatalf("Set live failed: %v", err)
+	}
+
+	members, err := client.ZRange(ctx, backend.tagKey("group"), 0, -1).Result()
+	if err != nil {
+		t.Fatalf("ZRange failed: %v", err)
+	}
+	if len(members) != 1 || members[0] != backend.entryKey("live") {
+		t.Fatalf("expired tag members were not pruned: %v", members)
+	}
+}
+
 func TestRedisOverwriteRetiresOldTags(t *testing.T) {
 	_, backend := setupRedisCacheTest(t)
 	ctx := context.Background()

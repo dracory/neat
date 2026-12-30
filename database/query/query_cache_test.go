@@ -1,10 +1,13 @@
 package query_test
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
+	"github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/query"
 )
 
@@ -226,6 +229,90 @@ func TestQueryCachePreservesNonNilEmptySlice(t *testing.T) {
 	}
 	if cached == nil {
 		t.Fatal("cached empty slice became nil")
+	}
+}
+
+func TestQueryCacheSkipsNonEmptyDestination(t *testing.T) {
+	w := setupCacheTest(t, "test_query_cache_non_empty_dest")
+	backend := cache.NewMemory()
+	w.Q.UseCacheBackend(backend, time.Minute)
+
+	users := []cacheTestUser{{ID: 99, Name: "caller supplied"}}
+	if err := w.Q.Cache(time.Minute).Find(&users); err != nil {
+		t.Fatalf("Find failed: %v", err)
+	}
+	if len(users) != 2 || users[0].ID != 99 {
+		t.Fatalf("normal append scan semantics were not preserved: %+v", users)
+	}
+	if backend.Len() != 0 {
+		t.Fatal("non-empty destination was cached")
+	}
+}
+
+func TestQueryCacheWithRelationsDoesNotUsePlainEntry(t *testing.T) {
+	w := openSQLiteQuery(t)
+	w.Q.EnableQueryLog()
+	execSQL(t, w, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, w, "CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)")
+	execSQL(t, w, "INSERT INTO users VALUES (1, 'user')")
+	execSQL(t, w, "INSERT INTO posts VALUES (1, 'post', 1)")
+
+	type cacheRelationUser struct {
+		ID   int
+		Name string
+	}
+	type cacheRelationPost struct {
+		ID     int
+		Title  string
+		UserID int
+		User   *cacheRelationUser
+	}
+
+	var plain []cacheRelationPost
+	if err := w.Q.Table("posts").Cache(time.Minute).Find(&plain); err != nil {
+		t.Fatalf("plain Find failed: %v", err)
+	}
+	queriesBefore := len(w.Q.GetQueryLog())
+
+	var withRelations []cacheRelationPost
+	if err := w.Q.Table("posts").With("User").Cache(time.Minute).Find(&withRelations); err != nil {
+		t.Fatalf("relation Find failed: %v", err)
+	}
+	if len(withRelations) != 1 || withRelations[0].User == nil || withRelations[0].User.Name != "user" {
+		t.Fatalf("relations were not loaded on cache-eligible query: %+v", withRelations)
+	}
+	if got := len(w.Q.GetQueryLog()); got == queriesBefore {
+		t.Fatal("relation query used the plain cached result")
+	}
+}
+
+type generationInvalidatingBackend struct {
+	*cache.Memory
+	once sync.Once
+}
+
+func (b *generationInvalidatingBackend) Generations(ctx context.Context, tags ...string) (map[string]uint64, error) {
+	generations, err := b.Memory.Generations(ctx, tags...)
+	if err != nil {
+		return nil, err
+	}
+	b.once.Do(func() {
+		_ = b.Delete(context.Background(), "missing-key")
+	})
+	return generations, nil
+}
+
+func TestQueryCacheDoesNotPublishAfterConcurrentInvalidation(t *testing.T) {
+	w := setupCacheTest(t, "test_query_cache_generation_race")
+	backend := &generationInvalidatingBackend{Memory: cache.NewMemory()}
+	w.Q.UseCacheBackend(backend, time.Minute)
+
+	var user cacheTestUser
+	if err := w.Q.Cache(time.Minute).Where("id = ?", 1).First(&user); err != nil {
+		t.Fatalf("First failed: %v", err)
+	}
+	if backend.Len() != 0 {
+		t.Fatal("result was published after its dependency generation changed")
 	}
 }
 
