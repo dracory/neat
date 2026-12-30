@@ -305,21 +305,12 @@ func sqliteCacheMemoryPath(path string) string {
 	return path
 }
 
-func sqliteCacheOption(options url.Values, key string) string {
-	for optionKey, values := range options {
-		if strings.EqualFold(optionKey, key) && len(values) > 0 {
-			return values[0]
-		}
-	}
-	return ""
-}
-
 func sqliteMemoryCacheIdentity(identity string) (name string, memory bool, shared bool) {
 	path, rawOptions := splitCachePathIdentity(identity)
 	options, _ := url.ParseQuery(rawOptions)
 	name = sqliteCacheMemoryPath(path)
-	memory = sqliteCacheOption(options, "mode") == "memory" || name == ":memory:"
-	shared = sqliteCacheOption(options, "cache") == "shared"
+	memory = options.Get("mode") == "memory" || name == ":memory:"
+	shared = options.Get("cache") == "shared"
 	return name, memory, shared
 }
 

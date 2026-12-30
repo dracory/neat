@@ -394,6 +394,50 @@ func TestQueryCacheSameSQLiteFileSharesInvalidation(t *testing.T) {
 	}
 }
 
+func TestQueryCacheSQLiteUppercaseOptionsStillShareFileIdentity(t *testing.T) {
+	backend := cache.NewMemory()
+	dbPath := filepath.Join(t.TempDir(), "uppercase-options.db")
+	reader, err := NewFromDSN("sqlite://"+dbPath, WithQueryCache(backend, time.Minute), SkipPing())
+	if err != nil {
+		t.Fatalf("NewFromDSN failed: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	writerCfg := neatdb.DBConfig{
+		Default: "writer",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"writer": {Driver: "sqlite", Dsn: "file:" + dbPath + "?MODE=memory&CACHE=shared"},
+		},
+	}
+	writer, err := New(writerCfg, WithQueryCache(backend, time.Minute), SkipPing())
+	if err != nil {
+		t.Fatalf("writer New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	if _, err := reader.Query().Exec("CREATE TABLE cache_uppercase_options_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+	if _, err := reader.Query().Exec("INSERT INTO cache_uppercase_options_test VALUES (1, 'before')"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	var cached map[string]any
+	if err := reader.Query().Table("cache_uppercase_options_test").Cache(time.Minute).First(&cached); err != nil {
+		t.Fatalf("cached read failed: %v", err)
+	}
+	if _, err := writer.Query().Table("cache_uppercase_options_test").Where("id = ?", 1).Update(map[string]any{"name": "after"}); err != nil {
+		t.Fatalf("uppercase URI update failed: %v", err)
+	}
+
+	var refreshed map[string]any
+	if err := reader.Query().Table("cache_uppercase_options_test").Cache(time.Minute).First(&refreshed); err != nil {
+		t.Fatalf("refreshed read failed: %v", err)
+	}
+	if refreshed["name"] != "after" {
+		t.Fatalf("uppercase URI write did not invalidate file cache: %v", refreshed["name"])
+	}
+}
+
 func TestQueryCacheBypassesRoutedReplicas(t *testing.T) {
 	backend := cache.NewMemory()
 	dir := t.TempDir()

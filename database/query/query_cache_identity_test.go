@@ -398,7 +398,6 @@ func TestTursoTransportAliasesSharePhysicalIdentity(t *testing.T) {
 func TestSQLiteSharedMemoryIdentityDetection(t *testing.T) {
 	shared := []string{
 		"file:orders?mode=memory&cache=shared",
-		"file:orders?MODE=memory&CACHE=shared",
 		"file::memory:?cache=shared",
 		"file:%3Amemory%3A?cache=shared",
 	}
@@ -410,6 +409,7 @@ func TestSQLiteSharedMemoryIdentityDetection(t *testing.T) {
 
 	private := []string{
 		":memory:",
+		"file:orders?MODE=memory&CACHE=shared",
 		"file:orders?mode=memory",
 		"file:orders?cache=shared",
 		"file:orders?mode=memory&cache=private",

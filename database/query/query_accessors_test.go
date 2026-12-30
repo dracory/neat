@@ -72,6 +72,28 @@ func TestConnectionSwitchEmptyNameReturnsSelf(t *testing.T) {
 	}
 }
 
+func TestConnectionSwitchSameNameReturnsIndependentBuilders(t *testing.T) {
+	w := openSQLiteQuery(t)
+	w.SetDBConfig(twoConnectionDBConfig())
+
+	first := w.Q.Connection("default")
+	second := w.Q.Connection("default")
+	if first == w.Q || second == w.Q || first == second {
+		t.Fatal("same-name connection selection did not return independent builders")
+	}
+	first.Table("orders").Where("id = ?", 1)
+	second.Table("orders").Where("id = ?", 2)
+
+	firstQuery, firstArgs := query.WrapQuery(first.(*query.Query)).BuildSelectSQL()
+	secondQuery, secondArgs := query.WrapQuery(second.(*query.Query)).BuildSelectSQL()
+	if len(firstArgs) != 1 || firstArgs[0] != 1 {
+		t.Fatalf("first builder inherited filters: sql=%s args=%v", firstQuery, firstArgs)
+	}
+	if len(secondArgs) != 1 || secondArgs[0] != 2 {
+		t.Fatalf("second builder inherited filters: sql=%s args=%v", secondQuery, secondArgs)
+	}
+}
+
 // --- Model tests ---
 
 type User struct {

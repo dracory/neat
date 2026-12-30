@@ -126,8 +126,13 @@ func (q *Query) Clone() orm.Query {
 
 // Connection returns a new Query instance scoped to the named connection.
 func (q *Query) Connection(name string) orm.Query {
-	if name == "" || name == q.connection || q.dbConfig == nil {
+	if name == "" || q.dbConfig == nil {
 		return q
+	}
+	if name == q.connection {
+		fresh := q.Clone().(*Query)
+		fresh.resetStatement()
+		return fresh
 	}
 	connCfg, ok := q.dbConfig.Connections[name]
 	if !ok {
