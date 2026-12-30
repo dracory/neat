@@ -360,3 +360,36 @@ func TestNativeMySQLDefaultUnixSocketSharesPhysicalIdentity(t *testing.T) {
 		t.Fatal("native mysql default unix socket did not match /tmp/mysql.sock")
 	}
 }
+
+func TestTursoPrivateMemoryUsesInstanceIdentity(t *testing.T) {
+	first := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "file:/tmp/orders.db?mode=memory&cache=private"}
+	second := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "file:///tmp/orders.db?mode=memory&cache=private"}
+
+	if storage, _ := stableConnectionCacheIdentity(first, first.Dsn); storage != "" {
+		t.Fatal("private turso memory database produced a stable physical identity")
+	}
+	if storage, _ := stableConnectionCacheIdentity(second, second.Dsn); storage != "" {
+		t.Fatal("private turso memory database alias produced a stable physical identity")
+	}
+}
+
+func TestTursoTransportAliasesSharePhysicalIdentity(t *testing.T) {
+	httpConn := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "libsql://localhost:8080?tls=0"}
+	wsConn := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "ws://localhost:8080"}
+	httpsConn := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "https://db.example.com"}
+	wssConn := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "wss://db.example.com"}
+
+	httpStorage, _ := stableConnectionCacheIdentity(httpConn, httpConn.Dsn)
+	wsStorage, _ := stableConnectionCacheIdentity(wsConn, wsConn.Dsn)
+	httpsStorage, _ := stableConnectionCacheIdentity(httpsConn, httpsConn.Dsn)
+	wssStorage, _ := stableConnectionCacheIdentity(wssConn, wssConn.Dsn)
+	if httpStorage == "" || httpStorage != wsStorage {
+		t.Fatal("plain turso HTTP and WebSocket transports did not share identity")
+	}
+	if httpsStorage == "" || httpsStorage != wssStorage {
+		t.Fatal("TLS turso HTTP and WebSocket transports did not share identity")
+	}
+	if httpStorage == httpsStorage {
+		t.Fatal("plain and TLS turso transports share identity")
+	}
+}

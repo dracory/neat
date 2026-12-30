@@ -403,9 +403,13 @@ func tursoCacheEndpoint(identity string) string {
 				port = "80"
 			}
 		}
-		endpoint := scheme + "://" + host
+		transport := "plain"
+		if scheme == "https" || scheme == "wss" {
+			transport = "tls"
+		}
+		endpoint := transport + "://" + host
 		if port != "" {
-			endpoint = scheme + "://" + net.JoinHostPort(host, port)
+			endpoint = transport + "://" + net.JoinHostPort(host, port)
 		}
 		if parsed.EscapedPath() != "" && parsed.EscapedPath() != "/" {
 			endpoint += parsed.EscapedPath()
@@ -444,7 +448,7 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 			identity = conn.Database
 		}
 		endpoint := tursoCacheEndpoint(identity)
-		if endpoint == "" || strings.Contains(endpoint, ":memory:") {
+		if endpoint == "" || strings.Contains(endpoint, ":memory:") || strings.Contains(identity, "mode=memory") {
 			return "", ""
 		}
 		_, options := splitCachePathIdentity(identity)
