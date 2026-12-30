@@ -74,3 +74,23 @@ func TestManyToManyKeyIdentityNumericTypes(t *testing.T) {
 		t.Error("Expected string and numeric key identities to differ")
 	}
 }
+
+func TestContainsSQLBooleanOr(t *testing.T) {
+	tests := []struct {
+		condition string
+		expected  bool
+	}{
+		{"name = ?", false},
+		{"name = ? OR type = ?", true},
+		{"name = ? or type = ?", true},
+		{"name = 'x or y'", false},
+		{`"or" = ?`, false},
+		{"name = ? /* OR */", false},
+		{"name = ? -- OR\n", false},
+	}
+	for _, tt := range tests {
+		if actual := containsSQLBooleanOr(tt.condition); actual != tt.expected {
+			t.Errorf("containsSQLBooleanOr(%q) = %v, expected %v", tt.condition, actual, tt.expected)
+		}
+	}
+}

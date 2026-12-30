@@ -1,7 +1,6 @@
 package query
 
 import (
-	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -119,8 +118,26 @@ func (q *Query) manyToManyPlaceholder(n int) string {
 	return "?"
 }
 
+// prependManyToManyMembership makes pivot membership mandatory while preserving
+// the boolean expression formed by relation constraints and scopes. Without the
+// parentheses, a leading OR inside the optional expression could escape the
+// required membership filter.
+func prependManyToManyMembership(q *Query, column string, values []any) {
+	if len(q.wheres) > 0 {
+		q.wheres[0]._type = "and"
+		q.wheres[0].query = "(" + q.wheres[0].query
+		q.wheres[len(q.wheres)-1].query += ")"
+	}
+	membership := whereClause{
+		_type: "and",
+		query: fmt.Sprintf("%s IN (?)", NewBuilder(q).quoteIdentifier(column)),
+		args:  []any{values},
+	}
+	q.wheres = append([]whereClause{membership}, q.wheres...)
+}
+
 // loadManyToManyRelation loads a many-to-many relationship through its pivot table.
-func (q *Query) loadManyToManyRelation(v reflect.Value, field reflect.Value, relation string, cfg association.ManyToManyConfig, conn *sql.DB) error {
+func (q *Query) loadManyToManyRelation(v reflect.Value, field reflect.Value, relation string, cfg association.ManyToManyConfig, conn rowsQuerier) error {
 	if err := validManyToManyIdentifiers(cfg); err != nil {
 		return err
 	}
@@ -172,19 +189,19 @@ func (q *Query) loadManyToManyRelation(v reflect.Value, field reflect.Value, rel
 	if relationType.Kind() == reflect.Pointer {
 		relationType = relationType.Elem()
 	}
-	tableName := inferTableName(relationType)
-
-	relatedQuery := NewQuery(q.ctx, conn, q.driver, q.connection, q.dbConfig, q.log)
-	relatedQuery.table = tableName
-	relatedQuery.model = nil
+	relatedModel := reflect.New(relationType).Interface()
+	relatedQuery := NewQuery(q.ctx, q.readConn(), q.driver, q.connection, q.dbConfig, q.log)
+	relatedQuery = relatedQuery.Model(relatedModel).(*Query)
 	relatedQuery.withRelations = nil
-	relatedQuery = relatedQuery.Select("*").WhereIn(cfg.RelatedKey, relatedIDs).(*Query)
+	relatedQuery = relatedQuery.Select("*").(*Query)
 
 	if q.relationConstraints != nil {
 		if constraint, ok := q.relationConstraints[relation]; ok {
 			relatedQuery = constraint(relatedQuery).(*Query)
 		}
 	}
+	relatedQuery = relatedQuery.applyScopes()
+	prependManyToManyMembership(relatedQuery, cfg.RelatedKey, relatedIDs)
 
 	builder := NewBuilder(relatedQuery)
 	querySQL, args := builder.BuildSelect()

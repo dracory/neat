@@ -112,6 +112,7 @@ When `timestamps:true` is present in the tag, or `WithPivotTimestamps()` is call
 - Attachments are idempotent when the pivot row already exists. `Sync` runs in a transaction and accepts either variadic IDs/models or a single slice. Model instances and scalar IDs are both accepted.
 - Pivot SQL validates identifiers, binds all values, and uses dialect-aware placeholders. Key comparison normalizes numeric driver types so SQLite `int64` values synchronize correctly with Go `uint` IDs.
 - `inferTableName` now honors a related model's `TableName()` method before falling back to pluralized snake_case. Key resolution also recognizes all-uppercase single-word initialisms such as `UUID` when no explicit `db` tag is present.
+- Relationship reads run inside the active transaction when one exists, apply the related model's soft-delete/global-scope rules, and keep optional `OR` constraints grouped inside the mandatory pivot-membership filter. `Sync` uses database key equality and serializes replacements per parent row.
 - Tests cover parsing, inference, pivot operations, custom pivot metadata, generated pivot tables, custom string keys, eager loading, duplicate attachments, synchronization, detaching, and clearing.
 
 ## References

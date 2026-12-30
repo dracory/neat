@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/database/association"
 	dbdriver "github.com/dracory/neat/database/driver"
+	"github.com/dracory/neat/database/soft_delete"
 	_ "modernc.org/sqlite"
 )
 
@@ -317,5 +320,277 @@ func TestManyToManyLazyLoadingAndConstraint(t *testing.T) {
 	}
 	if len(user.Roles) != 1 || user.Roles[0].Name != "editor" {
 		t.Fatalf("Expected only editor role, got %#v", user.Roles)
+	}
+}
+
+type manyToManyScopedRole struct {
+	soft_delete.SoftDeletes
+	ID   uint   `db:"id"`
+	Name string `db:"name"`
+}
+
+func (*manyToManyScopedRole) TableName() string { return "roles" }
+
+func (*manyToManyScopedRole) GlobalScopes() []func(orm.Query) orm.Query {
+	return []func(orm.Query) orm.Query{
+		func(q orm.Query) orm.Query { return q.Where("name != ?", "hidden") },
+	}
+}
+
+type manyToManyScopedUser struct {
+	ID    uint                   `db:"id"`
+	Name  string                 `db:"name"`
+	Roles []manyToManyScopedRole `db:"-" neat:"many_to_many:user_roles;foreignPivotKey:user_id;relatedPivotKey:role_id"`
+}
+
+func TestManyToManyOrConstraintsRemainPivotScoped(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+	if _, err := db.Exec("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1), (1, 2)"); err != nil {
+		t.Fatalf("Failed to insert pivot rows: %v", err)
+	}
+
+	type Role struct {
+		ID   uint   `db:"id"`
+		Name string `db:"name"`
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	user := User{ID: 1, Name: "John"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	if err := q.Load(&user, "Roles", func(relation orm.Query) orm.Query {
+		return relation.Where("name = ?", "editor").OrWhere("name = ?", "viewer")
+	}); err != nil {
+		t.Fatalf("Load with OR constraint failed: %v", err)
+	}
+	if len(user.Roles) != 1 || user.Roles[0].Name != "editor" {
+		t.Fatalf("OR constraint escaped pivot scope, got %#v", user.Roles)
+	}
+
+	var roles []Role
+	assoc := q.Model(&user).Association("Roles")
+	if err := assoc.Find(&roles, "name = ? OR name = ?", "editor", "viewer"); err != nil {
+		t.Fatalf("association Find with OR condition failed: %v", err)
+	}
+	if len(roles) != 1 || roles[0].Name != "editor" {
+		t.Fatalf("direct OR condition escaped pivot scope, got %#v", roles)
+	}
+
+	var simpleRoles []Role
+	if err := assoc.Find(&simpleRoles, "name = ?", "editor"); err != nil {
+		t.Fatalf("association Find with one simple condition failed: %v", err)
+	}
+	if len(simpleRoles) != 1 || simpleRoles[0].Name != "editor" {
+		t.Fatalf("simple condition returned %#v", simpleRoles)
+	}
+}
+
+func TestManyToManyTransactionRelationLoading(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+
+	type Role struct {
+		ID   uint   `db:"id"`
+		Name string `db:"name"`
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	if err := q.Transaction(func(tx orm.Query) error {
+		user := User{ID: 1, Name: "John"}
+		if err := tx.Model(&user).Association("Roles").Attach(1); err != nil {
+			return err
+		}
+
+		var users []User
+		if err := tx.Model(&User{}).With("Roles").Find(&users); err != nil {
+			return err
+		}
+		if len(users) == 0 || len(users[0].Roles) != 1 || users[0].Roles[0].Name != "admin" {
+			t.Fatalf("eager load inside transaction did not see uncommitted pivot row: %#v", users)
+		}
+
+		lazyUser := User{ID: 1, Name: "John"}
+		if err := tx.Load(&lazyUser, "Roles"); err != nil {
+			return err
+		}
+		if len(lazyUser.Roles) != 1 || lazyUser.Roles[0].Name != "admin" {
+			t.Fatalf("lazy load inside transaction did not see uncommitted pivot row: %#v", lazyUser.Roles)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("transaction failed: %v", err)
+	}
+}
+
+func TestManyToManyAppliesSoftDeletesAndGlobalScopes(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	deletedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, soft_deleted_at DATETIME)",
+		"CREATE TABLE user_roles (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (user_id, role_id))",
+		"INSERT INTO users (id, name) VALUES (1, 'John')",
+		"INSERT INTO roles (id, name, soft_deleted_at) VALUES (1, 'admin', NULL), (2, 'editor', '" + deletedAt + "'), (3, 'hidden', NULL)",
+		"INSERT INTO user_roles (user_id, role_id) VALUES (1, 1), (1, 2), (1, 3)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup %q: %v", statement, err)
+		}
+	}
+
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	user := manyToManyScopedUser{ID: 1, Name: "John"}
+
+	var direct []manyToManyScopedRole
+	if err := q.Model(&user).Association("Roles").Find(&direct); err != nil {
+		t.Fatalf("direct association Find failed: %v", err)
+	}
+	if len(direct) != 1 || direct[0].Name != "admin" {
+		t.Fatalf("direct association did not apply soft deletes/global scopes: %#v", direct)
+	}
+
+	if err := q.Load(&user, "Roles"); err != nil {
+		t.Fatalf("lazy relation load failed: %v", err)
+	}
+	if len(user.Roles) != 1 || user.Roles[0].Name != "admin" {
+		t.Fatalf("lazy relation did not apply soft deletes/global scopes: %#v", user.Roles)
+	}
+
+	eagerQuery := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	eagerQuery = eagerQuery.Table("users").(*Query)
+	eagerQuery.withRelations = []string{"Roles"}
+	var users []manyToManyScopedUser
+	if err := eagerQuery.Find(&users); err != nil {
+		t.Fatalf("eager relation load failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Roles) != 1 || users[0].Roles[0].Name != "admin" {
+		t.Fatalf("eager relation did not apply soft deletes/global scopes: %#v", users)
+	}
+}
+
+func TestManyToManyCustomMappedKeyColumn(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	statements := []string{
+		"CREATE TABLE accounts (account_code TEXT PRIMARY KEY, name TEXT)",
+		"CREATE TABLE roles (role_code TEXT PRIMARY KEY, name TEXT)",
+		"CREATE TABLE account_roles (account_code TEXT NOT NULL, role_code TEXT NOT NULL, PRIMARY KEY (account_code, role_code))",
+		"INSERT INTO accounts (account_code, name) VALUES ('a1', 'Account')",
+		"INSERT INTO roles (role_code, name) VALUES ('r1', 'Admin')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		ExternalID string `neat:"column:role_code"`
+		Name       string `db:"name"`
+	}
+	type Account struct {
+		ExternalID string `neat:"column:account_code"`
+		Name       string `db:"name"`
+		Roles      []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:account_code;relatedKey:role_code"`
+	}
+
+	account := Account{ExternalID: "a1"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	assoc := q.Model(&account).Association("Roles")
+	if err := assoc.Attach(&Role{ExternalID: "r1"}); err != nil {
+		t.Fatalf("Attach with mapped key columns failed: %v", err)
+	}
+	if count := assoc.Count(); count != 1 {
+		t.Fatalf("Expected count 1, got %d", count)
+	}
+}
+
+func TestManyToManySyncUsesDatabaseKeyEquality(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	statements := []string{
+		"CREATE TABLE accounts (code TEXT PRIMARY KEY)",
+		"CREATE TABLE roles (code TEXT PRIMARY KEY)",
+		"CREATE TABLE account_roles (account_code TEXT NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL, PRIMARY KEY (account_code, role_code))",
+		"INSERT INTO accounts (code) VALUES ('a1')",
+		"INSERT INTO roles (code) VALUES ('Editor')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('a1', 'Editor')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		Code string `db:"code"`
+	}
+	type Account struct {
+		Code  string `db:"code"`
+		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:code;relatedKey:code"`
+	}
+
+	account := Account{Code: "a1"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	assoc := q.Model(&account).Association("Roles")
+	if err := assoc.Sync("editor"); err != nil {
+		t.Fatalf("Sync with case-insensitive key failed: %v", err)
+	}
+	if count := assoc.Count(); count != 1 {
+		t.Fatalf("Expected case-insensitive matching pivot row to be retained, got count %d", count)
+	}
+}
+
+func TestManyToManySyncLocksParentBeforePivotChanges(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+
+	type Role struct {
+		ID   uint   `db:"id"`
+		Name string `db:"name"`
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	user := User{ID: 1, Name: "John"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	q.EnableQueryLog()
+	if err := q.Model(&user).Association("Roles").Sync(1); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+
+	logs := q.GetQueryLog()
+	if len(logs) == 0 {
+		t.Fatalf("expected sync queries to be logged")
+	}
+	first := logs[0].Query
+	if !strings.Contains(strings.ToUpper(first), "UPDATE") || !strings.Contains(first, "users") {
+		t.Fatalf("expected sync to lock the parent with an update first, got %q", first)
 	}
 }

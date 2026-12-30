@@ -177,13 +177,21 @@ func (m *ManyToMany) Find(out any, conds ...any) error {
 		return nil
 	}
 
-	query := m.Query().Model(out).WhereIn(m.relatedKey, relatedIDs)
+	relatedModel := m.zeroRelatedModel()
+	if relatedModel == nil {
+		return fmt.Errorf("could not infer related model type for many-to-many association %s", m.association)
+	}
+	query := m.Query().Model(relatedModel).WhereIn(m.relatedKey, relatedIDs)
 	if len(conds) > 0 {
 		if condition, ok := conds[0].(string); ok && len(conds) > 1 {
-			query = query.Where(condition, conds[1:]...)
+			query = query.Where(groupOptionalManyToManyCondition(condition), conds[1:]...)
 		} else {
 			for _, cond := range conds {
-				query = query.Where(cond)
+				if condition, ok := cond.(string); ok {
+					query = query.Where(groupOptionalManyToManyCondition(condition))
+				} else {
+					query = query.Where(cond)
+				}
 			}
 		}
 	}
@@ -290,52 +298,120 @@ func (m *ManyToMany) Sync(values ...any) error {
 	}
 
 	desired := make([]any, 0, len(values))
+	seen := make(map[string]bool, len(values))
 	for _, value := range values {
 		relatedKeyValue, err := m.getRelatedKeyValue(value)
 		if err != nil {
 			return err
 		}
-		desired = append(desired, normalizeKeyValue(relatedKeyValue))
+		normalized := normalizeKeyValue(relatedKeyValue)
+		identity := keyIdentity(normalized)
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
+		desired = append(desired, normalized)
 	}
 
 	return m.Query().Transaction(func(tx orm.Query) error {
 		txManyToMany := *m
 		txManyToMany.Association = NewAssociation(tx, m.model, m.association)
 
-		existing, err := txManyToMany.relatedIDs(localKeyValue)
-		if err != nil {
+		// Serialize exact replacements for the same parent before changing
+		// pivot rows, preventing concurrent Sync calls from interleaving their
+		// delete/insert decisions.
+		if err := txManyToMany.lockParentRow(localKeyValue); err != nil {
 			return err
 		}
 
-		existingSet := make(map[string]any, len(existing))
-		for _, id := range existing {
-			existingSet[keyIdentity(id)] = id
+		// Let the database decide key equality. This preserves rows that match a
+		// desired key under the pivot column's collation/type rules instead of
+		// deleting them because their Go representations differ.
+		if err := txManyToMany.detachExcept(localKeyValue, desired); err != nil {
+			return err
 		}
-		desiredSet := make(map[string]any, len(desired))
 		for _, id := range desired {
-			desiredSet[keyIdentity(id)] = id
-		}
-
-		for key, id := range desiredSet {
-			if _, ok := existingSet[key]; ok {
-				continue
-			}
 			if err := txManyToMany.attachOne(localKeyValue, id, nil); err != nil {
 				return err
 			}
 		}
-
-		toDetach := make([]any, 0)
-		for key, id := range existingSet {
-			if _, ok := desiredSet[key]; !ok {
-				toDetach = append(toDetach, id)
-			}
-		}
-		if len(toDetach) > 0 {
-			return txManyToMany.Detach(toDetach...)
-		}
 		return nil
 	})
+}
+
+func (m *ManyToMany) lockParentRow(localKeyValue any) error {
+	parent := m.zeroParentModel()
+	if parent == nil {
+		return fmt.Errorf("could not infer parent model type for many-to-many association %s", m.association)
+	}
+
+	// SQL Server and SQLite do not support portable SELECT ... FOR UPDATE
+	// locking. A transaction-scoped no-op UPDATE still takes the database's
+	// normal write lock on the parent row (and SQLite serializes writers).
+	switch m.dialect() {
+	case "postgres", "mysql", "cockroachdb":
+		parentType := reflect.TypeOf(parent)
+		if parentType.Kind() != reflect.Pointer {
+			return fmt.Errorf("could not infer parent model type for many-to-many association %s", m.association)
+		}
+		sliceDestination := reflect.New(reflect.SliceOf(parentType.Elem()))
+		if err := m.Query().WithoutEvents().Model(parent).Where(m.localKey+" = ?", localKeyValue).LockForUpdate().Get(sliceDestination.Interface()); err != nil {
+			return fmt.Errorf("failed to lock parent row for many-to-many sync: %w", err)
+		}
+		return nil
+	}
+
+	if _, err := m.Query().WithoutEvents().Model(parent).Where(m.localKey+" = ?", localKeyValue).Update(m.localKey, localKeyValue); err != nil {
+		return fmt.Errorf("failed to lock parent row for many-to-many sync: %w", err)
+	}
+	return nil
+}
+
+func (m *ManyToMany) zeroParentModel() any {
+	t := reflect.TypeOf(m.model)
+	if t == nil {
+		return nil
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	return reflect.New(t).Interface()
+}
+
+func (m *ManyToMany) detachExcept(localKeyValue any, desired []any) error {
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+	if len(desired) == 0 {
+		sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s", m.pivotTable, m.foreignPivotKey, m.placeholder(1))
+		if _, err := m.Query().Exec(sql, localKeyValue); err != nil {
+			return fmt.Errorf("failed to clear many-to-many association during sync: %w", err)
+		}
+		return nil
+	}
+
+	placeholders := make([]string, len(desired))
+	args := make([]any, 0, len(desired)+1)
+	args = append(args, localKeyValue)
+	for i, id := range desired {
+		placeholders[i] = m.placeholder(i + 2)
+		args = append(args, id)
+	}
+	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND %s NOT IN (%s)",
+		m.pivotTable, m.foreignPivotKey, m.placeholder(1), m.relatedPivotKey, strings.Join(placeholders, ", "))
+	if _, err := m.Query().Exec(sql, args...); err != nil {
+		return fmt.Errorf("failed to remove stale many-to-many rows during sync: %w", err)
+	}
+	return nil
 }
 
 // Replace is an alias for Sync.
@@ -560,6 +636,96 @@ func (m *ManyToMany) getRelatedKeyValue(value any) (any, error) {
 		return nil, fmt.Errorf("failed to get related key value: %w", err)
 	}
 	return normalizeKeyValue(keyValue), nil
+}
+
+func groupOptionalManyToManyCondition(condition string) string {
+	if containsSQLBooleanOr(condition) {
+		return "(" + condition + ")"
+	}
+	return condition
+}
+
+// containsSQLBooleanOr reports whether OR appears outside string literals,
+// quoted identifiers, and SQL comments. Parentheses are only needed then;
+// wrapping simple predicates would trip the query builder's single-value
+// condition validation.
+func containsSQLBooleanOr(input string) bool {
+	const (
+		stateNormal = iota
+		stateSingleQuote
+		stateDoubleQuote
+		stateBacktick
+		stateLineComment
+		stateBlockComment
+	)
+	state := stateNormal
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		switch state {
+		case stateSingleQuote:
+			if c == '\'' {
+				if i+1 < len(input) && input[i+1] == '\'' {
+					i++
+				} else {
+					state = stateNormal
+				}
+			} else if c == '\\' && i+1 < len(input) {
+				i++
+			}
+		case stateDoubleQuote:
+			if c == '"' {
+				if i+1 < len(input) && input[i+1] == '"' {
+					i++
+				} else {
+					state = stateNormal
+				}
+			}
+		case stateBacktick:
+			if c == '`' {
+				state = stateNormal
+			}
+		case stateLineComment:
+			if c == '\n' || c == '\r' {
+				state = stateNormal
+			}
+		case stateBlockComment:
+			if c == '*' && i+1 < len(input) && input[i+1] == '/' {
+				state = stateNormal
+				i++
+			}
+		default:
+			switch {
+			case c == '\'':
+				state = stateSingleQuote
+			case c == '"':
+				state = stateDoubleQuote
+			case c == '`':
+				state = stateBacktick
+			case c == '-' && i+1 < len(input) && input[i+1] == '-':
+				state = stateLineComment
+				i++
+			case c == '#':
+				state = stateLineComment
+			case c == '/' && i+1 < len(input) && input[i+1] == '*':
+				state = stateBlockComment
+				i++
+			case isSQLWordByte(c):
+				end := i + 1
+				for end < len(input) && isSQLWordByte(input[end]) {
+					end++
+				}
+				if strings.EqualFold(input[i:end], "or") {
+					return true
+				}
+				i = end - 1
+			}
+		}
+	}
+	return false
+}
+
+func isSQLWordByte(c byte) bool {
+	return c == '_' || c == '$' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func keyValueFromModel(model any, key string, label string) (any, error) {

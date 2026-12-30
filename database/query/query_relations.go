@@ -1,7 +1,6 @@
 package query
 
 import (
-	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -49,7 +48,16 @@ func (q *Query) initializeRelations(v reflect.Value) {
 
 // loadRelations loads the actual data for relations requested via With.
 func (q *Query) loadRelations(v reflect.Value) error {
-	return q.loadRelationsWithConn(v, q.readConn())
+	return q.loadRelationsWithConn(v, q.relationQuerier())
+}
+
+// relationQuerier returns the active transaction when present so relation reads
+// observe uncommitted changes and do not wait on a second pooled connection.
+func (q *Query) relationQuerier() rowsQuerier {
+	if q.tx != nil {
+		return q.tx
+	}
+	return q.readConn()
 }
 
 // inferTableName infers the table name from a struct type using its TableName
@@ -97,7 +105,7 @@ func (q *Query) getParentTypeName(v reflect.Value) string {
 }
 
 // loadHasManyRelation loads a has-many relationship (slice field).
-func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relation string, conn *sql.DB) error {
+func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relation string, conn rowsQuerier) error {
 	// Get the relation field type
 	relationType := field.Type().Elem()
 	if relationType.Kind() == reflect.Pointer {
@@ -126,7 +134,7 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 	foreignKeyColumn := buildForeignKeyColumn(parentTypeName)
 
 	// Create a query to load the related models
-	relatedQuery := NewQuery(q.ctx, conn, q.driver, q.connection, q.dbConfig, q.log)
+	relatedQuery := NewQuery(q.ctx, q.readConn(), q.driver, q.connection, q.dbConfig, q.log)
 	relatedQuery.table = tableName
 	relatedQuery.model = nil
 	relatedQuery.withRelations = nil
@@ -188,7 +196,7 @@ func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relati
 }
 
 // loadHasOneRelation loads a has-one relationship (pointer field).
-func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relation string, conn *sql.DB) error {
+func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relation string, conn rowsQuerier) error {
 	// Get the foreign key field name (e.g., "User" -> "UserID")
 	foreignKey := relation + "ID"
 	foreignKeyField := v.FieldByName(foreignKey)
@@ -216,7 +224,7 @@ func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relatio
 	dest := reflect.New(relationType)
 
 	// Create a query to load the related model
-	relatedQuery := NewQuery(q.ctx, conn, q.driver, q.connection, q.dbConfig, q.log)
+	relatedQuery := NewQuery(q.ctx, q.readConn(), q.driver, q.connection, q.dbConfig, q.log)
 	relatedQuery.table = str.Of(relation).Snake().String() + "s"
 	relatedQuery.model = nil
 	relatedQuery.withRelations = nil
@@ -275,7 +283,7 @@ func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relatio
 }
 
 // loadRelationsWithConn loads relations using a specific connection.
-func (q *Query) loadRelationsWithConn(v reflect.Value, conn *sql.DB) error {
+func (q *Query) loadRelationsWithConn(v reflect.Value, conn rowsQuerier) error {
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
@@ -300,6 +308,7 @@ func (q *Query) loadRelationsWithConn(v reflect.Value, conn *sql.DB) error {
 	// Save and clear withRelations to prevent recursion during relation loading
 	savedWithRelations := q.withRelations
 	q.withRelations = nil
+	defer func() { q.withRelations = savedWithRelations }()
 
 	// Disable observers during relation loading to prevent recursive events
 	savedWithoutEvents := q.withoutEvents
@@ -322,9 +331,7 @@ func (q *Query) loadRelationsWithConn(v reflect.Value, conn *sql.DB) error {
 			if relationType.Kind() == reflect.Struct {
 				if cfg, ok := q.manyToManyConfigForRelation(v, relation, relationType); ok {
 					if err := q.loadManyToManyRelation(v, field, relation, cfg, conn); err != nil {
-						// Log error but continue with other relations
-						// This maintains backward compatibility while surfacing errors
-						continue
+						return err
 					}
 					continue
 				}
@@ -346,9 +353,6 @@ func (q *Query) loadRelationsWithConn(v reflect.Value, conn *sql.DB) error {
 			}
 		}
 	}
-
-	// Restore withRelations after all relations are loaded
-	q.withRelations = savedWithRelations
 
 	return nil
 }
@@ -399,7 +403,7 @@ func (q *Query) Load(dest any, relation string, args ...any) error {
 	newQuery.initializeRelations(v)
 
 	// Load the relation
-	return newQuery.loadRelationsWithConn(v, newQuery.readConn())
+	return newQuery.loadRelationsWithConn(v, newQuery.relationQuerier())
 }
 
 // LoadMissing loads a relation only if it's not already loaded.

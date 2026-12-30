@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dracory/neat/support/str"
+	"github.com/dracory/neat/support/structref"
 )
 
 // getFieldByTagOrName finds a field in a struct by db tag first, then by name.
@@ -17,11 +18,11 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 		return reflect.Value{}, nil
 	}
 
-	// Try to find the field by db tag first
+	// Use the same column-name resolution as query scanning. This includes
+	// db/neat/gorm column tags and snake_case fallback names.
 	for i := 0; i < val.NumField(); i++ {
 		structField := val.Type().Field(i)
-		dbTag := structField.Tag.Get("db")
-		if dbTag == fieldName {
+		if structref.FieldColumnName(structField) == fieldName {
 			return val.Field(i), nil
 		}
 	}
