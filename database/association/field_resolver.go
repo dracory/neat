@@ -34,29 +34,30 @@ func getFieldByTagOrNameForDialect(val reflect.Value, fieldName string, dialect 
 		return reflect.Value{}, nil
 	}
 
-	fields := collectAssociationFields(val, 0)
+	fields := collectAssociationFields(val, 0, true)
 	normalizedFieldName := normalizeAssociationKeyName(fieldName, dialect)
-	for _, candidate := range fields {
-		column, explicit, ignored := structref.FieldColumnMapping(candidate.structField)
-		if ignored || !explicit || column == "" {
-			continue
-		}
-		if normalizeAssociationKeyName(column, dialect) == normalizedFieldName && candidate.value.CanInterface() {
-			return candidate.value, nil
-		}
-	}
-
-	// Compare fallback column names only after all explicit tags had a chance
-	// to match. This prevents a transient ID field from shadowing a later
-	// RecordID `db:"id"` mapping.
-	for _, candidate := range fields {
-		_, explicit, ignored := structref.FieldColumnMapping(candidate.structField)
-		if ignored || explicit {
-			continue
-		}
-		column := structref.CamelToSnake(candidate.structField.Name)
-		if candidate.value.CanInterface() && normalizeAssociationKeyName(column, dialect) == normalizedFieldName {
-			return candidate.value, nil
+	// Prefer fields the row scanner can populate. Pointer-embedded struct fields
+	// are considered only when no scan-recognized column mapping matches.
+	for _, scanRecognized := range []bool{true, false} {
+		for _, explicitPass := range []bool{true, false} {
+			for _, candidate := range fields {
+				if candidate.scanRecognized != scanRecognized {
+					continue
+				}
+				column, explicit, ignored := structref.FieldColumnMapping(candidate.structField)
+				if ignored || explicit != explicitPass {
+					continue
+				}
+				if !explicit {
+					column = structref.CamelToSnake(candidate.structField.Name)
+				}
+				if column == "" || !candidate.value.CanInterface() {
+					continue
+				}
+				if normalizeAssociationKeyName(column, dialect) == normalizedFieldName {
+					return candidate.value, nil
+				}
+			}
 		}
 	}
 
@@ -91,11 +92,12 @@ func associationTypeImplementsValuer(t reflect.Type) bool {
 }
 
 type associationFieldCandidate struct {
-	value       reflect.Value
-	structField reflect.StructField
+	value          reflect.Value
+	structField    reflect.StructField
+	scanRecognized bool
 }
 
-func collectAssociationFields(val reflect.Value, depth int) []associationFieldCandidate {
+func collectAssociationFields(val reflect.Value, depth int, scanRecognized bool) []associationFieldCandidate {
 	if depth > 8 || val.Kind() != reflect.Struct {
 		return nil
 	}
@@ -107,19 +109,19 @@ func collectAssociationFields(val reflect.Value, depth int) []associationFieldCa
 			continue
 		}
 		if structField.Anonymous && !associationTypeImplementsValuer(structField.Type) {
-			embedded := field
-			if embedded.Kind() == reflect.Pointer {
-				if embedded.IsNil() {
-					continue
-				}
-				embedded = embedded.Elem()
+			fieldType := structField.Type
+			if fieldType.Kind() == reflect.Struct {
+				fields = append(fields, collectAssociationFields(field, depth+1, scanRecognized)...)
+				continue
 			}
-			if embedded.Kind() == reflect.Struct {
-				fields = append(fields, collectAssociationFields(embedded, depth+1)...)
+			if fieldType.Kind() == reflect.Pointer && fieldType.Elem().Kind() == reflect.Struct {
+				if !field.IsNil() {
+					fields = append(fields, collectAssociationFields(field.Elem(), depth+1, false)...)
+				}
 				continue
 			}
 		}
-		fields = append(fields, associationFieldCandidate{value: field, structField: structField})
+		fields = append(fields, associationFieldCandidate{value: field, structField: structField, scanRecognized: scanRecognized})
 	}
 	return fields
 }

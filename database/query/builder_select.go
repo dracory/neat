@@ -101,7 +101,7 @@ func (b *Builder) BuildSelect() (string, []any) {
 			var cols []string
 			if b.query.modelExplicit {
 				cols = b.extractColumnNames(b.query.model)
-			} else {
+			} else if len(b.query.joins) == 0 {
 				cols = b.extractFullyTaggedColumnNames(b.query.model)
 			}
 			if len(cols) > 0 {
