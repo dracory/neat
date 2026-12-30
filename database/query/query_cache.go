@@ -8,10 +8,13 @@ import (
 	"database/sql"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,9 +42,12 @@ func init() {
 
 type cachedQueryResult struct {
 	DestinationType     string
+	LookupNamespace     string
 	Data                []byte
 	EmptyValueWasNonNil bool
 }
+
+var errCacheLookupMismatch = errors.New("cached result belongs to another lookup namespace")
 
 type cacheWriteTracker struct {
 	mu      sync.Mutex
@@ -158,7 +164,7 @@ func (q *Query) CacheInvalidate(keys ...string) error {
 		if key == "" {
 			continue
 		}
-		if err := backend.Delete(q.cacheContext(), q.namespacedCacheKey(key)); err != nil {
+		if err := backend.Delete(q.cacheContext(), q.namespacedCustomCacheKey(key)); err != nil {
 			return err
 		}
 	}
@@ -231,9 +237,81 @@ func splitCachePathIdentity(identity string) (path string, options string) {
 	return identity, ""
 }
 
+func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
+	config := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: dsn}
+	slash := strings.LastIndex(dsn, "/")
+	if slash < 0 {
+		return config, false
+	}
+	authority := dsn[:slash]
+	databaseAndQuery := dsn[slash+1:]
+	databaseName := databaseAndQuery
+	if question := strings.IndexByte(databaseName, '?'); question >= 0 {
+		databaseName = databaseName[:question]
+	}
+	if decoded, err := url.PathUnescape(databaseName); err == nil {
+		databaseName = decoded
+	}
+	if databaseName == "" {
+		return config, false
+	}
+	config.Database = databaseName
+
+	hostPart := authority
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		userPass := authority[:at]
+		hostPart = authority[at+1:]
+		if colon := strings.IndexByte(userPass, ':'); colon >= 0 {
+			config.Username = userPass[:colon]
+			config.Password = userPass[colon+1:]
+		} else {
+			config.Username = userPass
+		}
+	}
+
+	switch {
+	case hostPart == "":
+		config.Host = "localhost"
+		config.Port = 3306
+	case strings.HasPrefix(hostPart, "tcp(") && strings.HasSuffix(hostPart, ")"):
+		address := strings.TrimSuffix(strings.TrimPrefix(hostPart, "tcp("), ")")
+		host, portText, err := net.SplitHostPort(address)
+		if err != nil {
+			host = address
+			portText = "3306"
+		}
+		if host == "" {
+			host = "localhost"
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil {
+			return config, false
+		}
+		config.Host = host
+		config.Port = port
+	case strings.HasPrefix(hostPart, "unix(") && strings.HasSuffix(hostPart, ")"):
+		config.Host = "unix:" + strings.TrimSuffix(strings.TrimPrefix(hostPart, "unix("), ")")
+	default:
+		return config, false
+	}
+
+	if question := strings.IndexByte(databaseAndQuery, '?'); question >= 0 {
+		if values, err := url.ParseQuery(databaseAndQuery[question+1:]); err == nil {
+			config.Loc = values.Get("loc")
+			config.Charset = values.Get("charset")
+		}
+	}
+	return config, true
+}
+
 func cacheConnectionConfig(conn neatdb.ConnectionConfig) neatdb.ConnectionConfig {
 	if conn.Dsn == "" {
 		return conn
+	}
+	if conn.Driver == contractsdb.DriverMysql {
+		if parsed, ok := parseNativeMySQLCacheDSN(conn.Dsn); ok {
+			return parsed
+		}
 	}
 	parsed, err := neatdb.ParseDSN(conn.Dsn)
 	if err != nil || parsed.Driver != conn.Driver {
@@ -269,12 +347,12 @@ func tursoCacheEndpoint(identity string) string {
 func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string) (storage string, lookup string) {
 	switch conn.Driver {
 	case contractsdb.DriverSqlite:
-		identity := conn.Database
-		if identity == "" {
-			identity = conn.Dsn
-		}
+		identity := conn.Dsn
 		if identity == "" {
 			identity = builtDSN
+		}
+		if identity == "" {
+			identity = conn.Database
 		}
 		path, options := splitCachePathIdentity(identity)
 		if path == "" || strings.Contains(path, ":memory:") || strings.Contains(identity, "mode=memory") {
@@ -282,12 +360,12 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 		}
 		return string(conn.Driver) + "\x00" + path, options
 	case contractsdb.DriverTurso:
-		identity := conn.Database
-		if identity == "" {
-			identity = conn.Dsn
-		}
+		identity := conn.Dsn
 		if identity == "" {
 			identity = builtDSN
+		}
+		if identity == "" {
+			identity = conn.Database
 		}
 		endpoint := tursoCacheEndpoint(identity)
 		if endpoint == "" || strings.Contains(endpoint, ":memory:") {
@@ -369,11 +447,14 @@ func (q *Query) cacheLookupNamespace() string {
 
 func cacheNamespaceID(namespace string) string {
 	sum := sha256.Sum256([]byte(namespace))
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:])
 }
 
-func (q *Query) namespacedCacheKey(key string) string {
-	return "neat:cache:" + cacheNamespaceID(q.cacheLookupNamespace()) + ":key:" + key
+// Custom keys use the dependency namespace so CacheInvalidate can remove them
+// across credential rotations. The cached payload still carries its lookup
+// namespace and is rejected when a different role or representation reads it.
+func (q *Query) namespacedCustomCacheKey(key string) string {
+	return "neat:cache:" + cacheNamespaceID(q.cacheDependencyNamespace()) + ":key:" + key
 }
 
 func (q *Query) namespacedCacheTag(tag string) string {
@@ -430,7 +511,7 @@ func (q *Query) generatedCacheKey(sqlText string, args []any, dest any) string {
 
 func (q *Query) readCacheKey(sqlText string, args []any, dest any) string {
 	if q.cacheKey != "" {
-		return q.namespacedCacheKey(q.cacheKey)
+		return q.namespacedCustomCacheKey(q.cacheKey)
 	}
 	return q.generatedCacheKey(sqlText, args, dest)
 }
@@ -512,7 +593,11 @@ func (q *Query) loadCachedResult(sqlText string, args []any, dest any) bool {
 		q.prepareCachePublication(sqlText)
 		return false
 	}
-	if err := decodeCachedQueryResult(payload, dest); err != nil {
+	if err := decodeCachedQueryResult(payload, dest, q.cacheLookupNamespace()); err != nil {
+		if errors.Is(err, errCacheLookupMismatch) {
+			q.prepareCachePublication(sqlText)
+			return false
+		}
 		q.logCacheWarning("discarding unusable query cache entry: %v", err)
 		if deleteErr := q.cacheBackend.Delete(q.cacheContext(), key); deleteErr != nil {
 			q.logCacheWarning("query cache delete failed: %v", deleteErr)
@@ -527,7 +612,7 @@ func (q *Query) storeCachedResult(sqlText string, args []any, dest any) {
 	if !q.canUseCache() || !q.cacheReplaySafe {
 		return
 	}
-	payload, err := encodeCachedQueryResult(dest)
+	payload, err := encodeCachedQueryResult(dest, q.cacheLookupNamespace())
 	if err != nil {
 		q.logCacheWarning("query result could not be cached: %v", err)
 		return
@@ -545,13 +630,14 @@ func (q *Query) storeCachedResult(sqlText string, args []any, dest any) {
 	}
 }
 
-func encodeCachedQueryResult(dest any) ([]byte, error) {
+func encodeCachedQueryResult(dest any, lookupNamespace string) ([]byte, error) {
 	var data bytes.Buffer
 	if err := gob.NewEncoder(&data).Encode(dest); err != nil {
 		return nil, err
 	}
 	payload := cachedQueryResult{
 		DestinationType:     cacheTypeKey(reflect.TypeOf(dest)),
+		LookupNamespace:     lookupNamespace,
 		Data:                data.Bytes(),
 		EmptyValueWasNonNil: cacheDestinationWasNonNilEmpty(dest),
 	}
@@ -562,10 +648,13 @@ func encodeCachedQueryResult(dest any) ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func decodeCachedQueryResult(encoded []byte, dest any) error {
+func decodeCachedQueryResult(encoded []byte, dest any, lookupNamespace string) error {
 	var payload cachedQueryResult
 	if err := gob.NewDecoder(bytes.NewReader(encoded)).Decode(&payload); err != nil {
 		return err
+	}
+	if payload.LookupNamespace != lookupNamespace {
+		return errCacheLookupMismatch
 	}
 	actual := cacheTypeKey(reflect.TypeOf(dest))
 	if payload.DestinationType != actual {

@@ -230,6 +230,30 @@ func TestRedisPruneUnregistersEmptyTag(t *testing.T) {
 	}
 }
 
+func TestRedisPeriodicPruneUsesPipeline(t *testing.T) {
+	server, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer func() { _ = client.Close() }()
+
+	if err := backend.Set(ctx, "key", []byte("value"), time.Minute, []string{"group"}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	tagKey := backend.tagKey("group")
+	if err := client.ZAdd(ctx, tagKey, redis.Z{Score: 1, Member: backend.entryKey("key")}).Err(); err != nil {
+		t.Fatalf("ZAdd expired score failed: %v", err)
+	}
+	backend.operation.Store(63)
+	_, _, _ = backend.Get(ctx, "missing")
+	registered, err := client.SIsMember(ctx, backend.registryKey(), tagKey).Result()
+	if err != nil {
+		t.Fatalf("SIsMember failed: %v", err)
+	}
+	if registered {
+		t.Fatal("periodic pipelined prune did not unregister empty tag")
+	}
+}
+
 func TestRedisOverwriteRetiresOldTags(t *testing.T) {
 	_, backend := setupRedisCacheTest(t)
 	ctx := context.Background()

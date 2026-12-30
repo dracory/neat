@@ -79,7 +79,7 @@ type Backend interface {
 - Redis stores each payload and its current tag identity in one Redis key so Redis eviction cannot separate them. Tag memberships carry expiry timestamps, are validated against that record before deletion, and expired memberships are pruned when tags are written/invalidated and periodically during other cache activity. Empty tag indexes are atomically unregistered after pruning, invalidation, deletion, and overwrite.
 - Queries using eager-loaded relations, relation counts/existence, subqueries, unions, or unidentifiable join tables are not cached because writes can span additional tables or additional result shapes.
 - Redis pruning is opportunistic rather than a background sweeper: idle expired members can remain in Redis until later cache activity touches or samples their tag.
-- Raw `Exec` statements cannot be mapped reliably to model tables, so callers should invalidate keys or tags manually after raw writes. `CacheInvalidate` addresses the caller's current credential/settings representation; use `CacheInvalidateTags` when invalidating across roles or credential rotations.
+- Raw `Exec` statements cannot be mapped reliably to model tables, so callers should invalidate keys or tags manually after raw writes. Custom-keyed payloads still carry credential/settings identity and are rejected across representations, while `CacheInvalidate` removes the shared custom key across roles and credential rotations.
 
 ## References
 

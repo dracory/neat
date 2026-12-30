@@ -329,9 +329,14 @@ func (r *Redis) maybePruneExpiredTags(ctx context.Context) {
 		return
 	}
 	now := strconv.FormatInt(serverTime.UnixMilli(), 10)
-	for _, tagKey := range tagKeys {
-		_ = redisPruneTagScript.Run(ctx, r.client, []string{tagKey, r.registryKey()}, now).Err()
+	if err := redisPruneTagScript.Load(ctx, r.client).Err(); err != nil {
+		return
 	}
+	pipe := r.client.Pipeline()
+	for _, tagKey := range tagKeys {
+		redisPruneTagScript.Run(ctx, pipe, []string{tagKey, r.registryKey()}, now)
+	}
+	_, _ = pipe.Exec(ctx)
 }
 
 func deduplicatedRedisTagKeys(r *Redis, tags []string) []string {

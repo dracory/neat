@@ -91,6 +91,50 @@ func TestQueryCacheNamespaceOverrideDoesNotMergeNamedConnections(t *testing.T) {
 	}
 }
 
+func TestQueryCacheExplicitSQLiteDSNsRemainIsolated(t *testing.T) {
+	backend := cache.NewMemory()
+	dir := t.TempDir()
+	cfg := neatdb.DBConfig{
+		Default: "current",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"current": {Driver: "sqlite", Database: "metadata.db", Dsn: filepath.Join(dir, "current.db")},
+			"archive": {Driver: "sqlite", Database: "metadata.db", Dsn: filepath.Join(dir, "archive.db")},
+		},
+	}
+	db, err := New(cfg, WithQueryCache(backend, time.Minute), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	archive, err := db.Connection("archive")
+	if err != nil {
+		t.Fatalf("Connection failed: %v", err)
+	}
+
+	for _, item := range []struct {
+		database *Database
+		value    string
+	}{{db, "current"}, {archive, "archive"}} {
+		if _, err := item.database.Query().Exec("CREATE TABLE cache_dsn_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+			t.Fatalf("create table failed: %v", err)
+		}
+		if _, err := item.database.Query().Exec("INSERT INTO cache_dsn_test VALUES (1, ?)", item.value); err != nil {
+			t.Fatalf("insert failed: %v", err)
+		}
+	}
+
+	var currentRow, archiveRow map[string]any
+	if err := db.Query().Table("cache_dsn_test").Cache(time.Minute).First(&currentRow); err != nil {
+		t.Fatalf("current read failed: %v", err)
+	}
+	if err := archive.Query().Table("cache_dsn_test").Cache(time.Minute).First(&archiveRow); err != nil {
+		t.Fatalf("archive read failed: %v", err)
+	}
+	if currentRow["name"] != "current" || archiveRow["name"] != "archive" {
+		t.Fatalf("explicit DSNs shared cache results: current=%v archive=%v", currentRow["name"], archiveRow["name"])
+	}
+}
+
 func TestQueryCacheSameSQLiteFileSharesInvalidation(t *testing.T) {
 	backend := cache.NewMemory()
 	dbPath := filepath.Join(t.TempDir(), "shared.db")
