@@ -62,6 +62,11 @@ func camelToSnake(s string) string {
 	return structref.CamelToSnake(s)
 }
 
+func structFieldDatabaseIgnored(f reflect.StructField) bool {
+	_, _, ignored := structref.FieldColumnMapping(f)
+	return ignored
+}
+
 type columnPathCandidate struct {
 	column   string
 	path     []int
@@ -80,6 +85,9 @@ func collectColumnPathCandidates(t reflect.Type, prefix []int) []columnPathCandi
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		path := appendIndexPath(prefix, i)
+		if structFieldDatabaseIgnored(f) {
+			continue
+		}
 
 		// Anonymous structs that implement driver.Valuer are bound/scanned as
 		// single columns (see extractStructColumnsAndValues), not flattened.

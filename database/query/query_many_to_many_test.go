@@ -908,3 +908,50 @@ func TestManyToManyEmbeddedSQLValueKey(t *testing.T) {
 		t.Fatalf("embedded SQL value key did not round trip through eager loading: %#v", users)
 	}
 }
+
+func TestManyToManyIgnoredEmbeddedValueDoesNotCaptureScannedKey(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	statements := []string{
+		"CREATE TABLE users (id TEXT PRIMARY KEY)",
+		"CREATE TABLE roles (id TEXT PRIMARY KEY)",
+		"CREATE TABLE user_roles (user_id TEXT NOT NULL, role_id TEXT NOT NULL, PRIMARY KEY (user_id, role_id))",
+		"INSERT INTO users (id) VALUES ('u1')",
+		"INSERT INTO roles (id) VALUES ('r1')",
+		"INSERT INTO user_roles (user_id, role_id) VALUES ('u1', 'r1')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Cached struct {
+		ID string `db:"id"`
+	}
+	type Role struct {
+		ID string `db:"id"`
+	}
+	type User struct {
+		Cached   `db:"-"`
+		RecordID string `db:"id"`
+		Roles    []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Roles").Find(&users); err != nil {
+		t.Fatalf("eager Find with ignored embedded value failed: %v", err)
+	}
+	if len(users) != 1 || users[0].RecordID != "u1" || len(users[0].Roles) != 1 || users[0].Roles[0].ID != "r1" {
+		t.Fatalf("ignored embedded value captured the scanned key or relationships were missing: %#v", users)
+	}
+	if users[0].ID != "" {
+		t.Fatalf("ignored embedded value was populated despite db ignore: %#v", users[0].Cached)
+	}
+}

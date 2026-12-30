@@ -106,9 +106,18 @@ func collectAssociationFields(val reflect.Value, depth int) []associationFieldCa
 		if _, _, ignored := structref.FieldColumnMapping(structField); ignored {
 			continue
 		}
-		if structField.Anonymous && field.Kind() == reflect.Struct && !associationTypeImplementsValuer(field.Type()) {
-			fields = append(fields, collectAssociationFields(field, depth+1)...)
-			continue
+		if structField.Anonymous && !associationTypeImplementsValuer(structField.Type) {
+			embedded := field
+			if embedded.Kind() == reflect.Pointer {
+				if embedded.IsNil() {
+					continue
+				}
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				fields = append(fields, collectAssociationFields(embedded, depth+1)...)
+				continue
+			}
 		}
 		fields = append(fields, associationFieldCandidate{value: field, structField: structField})
 	}
@@ -131,9 +140,26 @@ func usableNamedField(val reflect.Value, name string, allowExplicit bool) reflec
 	if ignored || (explicit && !allowExplicit) {
 		return reflect.Value{}
 	}
-	field := val.FieldByIndex(structField.Index)
+	field := associationFieldByIndex(val, structField.Index)
 	if !field.IsValid() || !field.CanInterface() {
 		return reflect.Value{}
+	}
+	return field
+}
+
+func associationFieldByIndex(val reflect.Value, index []int) reflect.Value {
+	field := val
+	for _, i := range index {
+		if field.Kind() == reflect.Pointer {
+			if field.IsNil() {
+				return reflect.Value{}
+			}
+			field = field.Elem()
+		}
+		if field.Kind() != reflect.Struct || i >= field.NumField() {
+			return reflect.Value{}
+		}
+		field = field.Field(i)
 	}
 	return field
 }

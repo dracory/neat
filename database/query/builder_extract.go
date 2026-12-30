@@ -161,6 +161,9 @@ func (b *Builder) extractStructColumnsAndValues(v reflect.Value) ([]string, []an
 	for i := 0; i < v.NumField(); i++ {
 		field := t.Field(i)
 		fieldValue := v.Field(i)
+		if structFieldDatabaseIgnored(field) {
+			continue
+		}
 
 		// Fields whose type implements driver.Valuer are always bound: the
 		// driver calls Value() so the type decides the stored representation
@@ -324,6 +327,9 @@ func (b *Builder) extractFullyTaggedStructColumns(v reflect.Value) []string {
 	for i := 0; i < v.NumField(); i++ {
 		field := t.Field(i)
 		fieldValue := v.Field(i)
+		if structFieldDatabaseIgnored(field) {
+			continue
+		}
 
 		if field.Anonymous && fieldValue.Kind() == reflect.Struct && !typeImplementsValuer(fieldValue.Type()) {
 			inner := b.extractFullyTaggedStructColumns(fieldValue)
@@ -387,6 +393,9 @@ func (b *Builder) extractStructColumnNames(v reflect.Value) []string {
 	for i := 0; i < v.NumField(); i++ {
 		field := t.Field(i)
 		fieldValue := v.Field(i)
+		if structFieldDatabaseIgnored(field) {
+			continue
+		}
 
 		if field.Anonymous && fieldValue.Kind() == reflect.Struct && !typeImplementsValuer(fieldValue.Type()) {
 			columns = append(columns, b.extractStructColumnNames(fieldValue)...)
