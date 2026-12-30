@@ -242,3 +242,89 @@ func TestNativeMySQLDefaultLoopbackIdentity(t *testing.T) {
 		t.Fatal("native mysql default loopback did not match explicit 127.0.0.1:3306")
 	}
 }
+
+func TestSQLitePercentEscapesUseDriverSemantics(t *testing.T) {
+	dir := t.TempDir()
+	plainEscaped := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Database: filepath.Join(dir, "orders%20archive.db")}
+	plainSpace := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Database: filepath.Join(dir, "orders archive.db")}
+	uriSpace := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Dsn: "file://" + filepath.Join(dir, "orders%20archive.db")}
+	uriDoubleEscaped := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Dsn: "file://" + filepath.Join(dir, "orders%2520archive.db")}
+
+	plainEscapedStorage, _ := stableConnectionCacheIdentity(plainEscaped, plainEscaped.Database)
+	plainSpaceStorage, _ := stableConnectionCacheIdentity(plainSpace, plainSpace.Database)
+	uriSpaceStorage, _ := stableConnectionCacheIdentity(uriSpace, uriSpace.Dsn)
+	uriDoubleEscapedStorage, _ := stableConnectionCacheIdentity(uriDoubleEscaped, uriDoubleEscaped.Dsn)
+	if plainEscapedStorage == plainSpaceStorage {
+		t.Fatal("plain sqlite filenames were percent-decoded")
+	}
+	if uriSpaceStorage != plainSpaceStorage {
+		t.Fatal("sqlite file URI was not decoded exactly once")
+	}
+	if uriDoubleEscapedStorage == uriSpaceStorage {
+		t.Fatal("sqlite file URI was percent-decoded twice")
+	}
+}
+
+func TestTursoDefaultTLSPortSharesPhysicalIdentity(t *testing.T) {
+	implicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "libsql://db.example.com"}
+	explicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "libsql://db.example.com:443"}
+
+	implicitStorage, _ := stableConnectionCacheIdentity(implicit, implicit.Dsn)
+	explicitStorage, _ := stableConnectionCacheIdentity(explicit, explicit.Dsn)
+	if implicitStorage == "" || implicitStorage != explicitStorage {
+		t.Fatal("turso default TLS port did not match explicit port 443")
+	}
+}
+
+func TestNativeMySQLEmptyTCPAddressUsesDefaultLoopback(t *testing.T) {
+	emptyTCP := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@tcp()/app"}
+	explicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@tcp(127.0.0.1:3306)/app"}
+
+	emptyTCPStorage, _ := stableConnectionCacheIdentity(emptyTCP, "")
+	explicitStorage, _ := stableConnectionCacheIdentity(explicit, "")
+	if emptyTCPStorage == "" || emptyTCPStorage != explicitStorage {
+		t.Fatal("native mysql tcp() did not use the default loopback address")
+	}
+}
+
+func TestTursoTransportSchemesRemainDistinct(t *testing.T) {
+	tls := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "libsql://db.example.com"}
+	plain := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "libsql://db.example.com:443?tls=0"}
+
+	tlsStorage, _ := stableConnectionCacheIdentity(tls, tls.Dsn)
+	plainStorage, _ := stableConnectionCacheIdentity(plain, plain.Dsn)
+	if tlsStorage == "" || tlsStorage == plainStorage {
+		t.Fatal("turso transport schemes were merged in physical cache identity")
+	}
+}
+
+func TestTursoLocalFileAliasesSharePhysicalIdentity(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "cache.db")
+	file, err := os.Create(filename)
+	if err != nil {
+		t.Fatalf("create sqlite file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close sqlite file: %v", err)
+	}
+
+	plain := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "file:" + filename}
+	uri := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Dsn: "file://" + filename}
+	plainStorage, _ := stableConnectionCacheIdentity(plain, plain.Dsn)
+	uriStorage, _ := stableConnectionCacheIdentity(uri, uri.Dsn)
+	if plainStorage == "" || plainStorage != uriStorage {
+		t.Fatal("turso local file aliases have different physical identities")
+	}
+}
+
+func TestNativeMySQLIPv6DefaultPortSharesPhysicalIdentity(t *testing.T) {
+	implicitPort := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@tcp([::1])/app"}
+	explicitPort := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@tcp([::1]:3306)/app"}
+
+	implicitStorage, _ := stableConnectionCacheIdentity(implicitPort, "")
+	explicitStorage, _ := stableConnectionCacheIdentity(explicitPort, "")
+	if implicitStorage == "" || implicitStorage != explicitStorage {
+		t.Fatal("native mysql IPv6 default port did not match explicit port 3306")
+	}
+}

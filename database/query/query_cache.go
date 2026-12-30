@@ -233,19 +233,25 @@ func newCacheInstanceNamespace() string {
 
 func sqliteCacheStoragePath(path string) string {
 	path = strings.TrimSpace(path)
-	if strings.HasPrefix(path, "sqlite://") {
-		path = strings.TrimPrefix(path, "sqlite://")
-	} else if strings.HasPrefix(path, "file://") {
+	if strings.HasPrefix(path, "file:") {
 		if parsed, err := url.Parse(path); err == nil {
-			path = parsed.Path
+			switch {
+			case parsed.Path != "":
+				// url.Parse decodes URI paths once; decode no further here.
+				path = parsed.Path
+			case parsed.Opaque != "":
+				if decoded, err := url.PathUnescape(parsed.Opaque); err == nil {
+					path = decoded
+				} else {
+					path = parsed.Opaque
+				}
+			}
+			if parsed.Host != "" && parsed.Host != "localhost" {
+				path = "//" + parsed.Host + path
+			}
 		} else {
-			path = strings.TrimPrefix(path, "file://")
+			path = strings.TrimPrefix(path, "file:")
 		}
-	} else if strings.HasPrefix(path, "file:") {
-		path = strings.TrimPrefix(path, "file:")
-	}
-	if decoded, err := url.PathUnescape(path); err == nil {
-		path = decoded
 	}
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
@@ -297,14 +303,14 @@ func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
 	}
 
 	switch {
-	case hostPart == "":
+	case hostPart == "" || hostPart == "tcp()":
 		config.Host = "127.0.0.1"
 		config.Port = 3306
 	case strings.HasPrefix(hostPart, "tcp(") && strings.HasSuffix(hostPart, ")"):
 		address := strings.TrimSuffix(strings.TrimPrefix(hostPart, "tcp("), ")")
 		host, portText, err := net.SplitHostPort(address)
 		if err != nil {
-			host = address
+			host = strings.TrimPrefix(strings.TrimSuffix(address, "]"), "[")
 			portText = "3306"
 		}
 		if host == "" {
@@ -355,14 +361,38 @@ func tursoCacheEndpoint(identity string) string {
 	if identity == "" {
 		return ""
 	}
+	path, _ := splitCachePathIdentity(identity)
+	if strings.HasPrefix(path, "file:") {
+		return "file\x00" + sqliteCacheStoragePath(path)
+	}
 	if parsed, err := url.Parse(identity); err == nil && parsed.Hostname() != "" {
-		endpoint := strings.ToLower(parsed.Host)
+		host := strings.ToLower(parsed.Hostname())
+		port := parsed.Port()
+		scheme := parsed.Scheme
+		if scheme == "libsql" {
+			if parsed.Query().Get("tls") == "0" {
+				scheme = "http"
+			} else {
+				scheme = "https"
+			}
+		}
+		if port == "" {
+			switch scheme {
+			case "https", "wss":
+				port = "443"
+			case "http", "ws":
+				port = "80"
+			}
+		}
+		endpoint := scheme + "://" + host
+		if port != "" {
+			endpoint = scheme + "://" + net.JoinHostPort(host, port)
+		}
 		if parsed.EscapedPath() != "" && parsed.EscapedPath() != "/" {
 			endpoint += parsed.EscapedPath()
 		}
 		return endpoint
 	}
-	path, _ := splitCachePathIdentity(identity)
 	return strings.TrimPrefix(strings.TrimPrefix(path, "turso://"), "libsql://")
 }
 
