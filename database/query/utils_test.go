@@ -219,6 +219,39 @@ func TestGetColumnToIndexPath(t *testing.T) {
 	})
 }
 
+func TestGetColumnToIndexPathExplicitMappingsPrecedeFallbacks(t *testing.T) {
+	type Row struct {
+		ID       int `db:"legacy_id"`
+		RecordID int `db:"id"`
+		Name     int
+	}
+
+	paths := getColumnToIndexPath(reflect.TypeOf(Row{}))
+	if path := paths["id"]; len(path) != 1 || path[0] != 1 {
+		t.Fatalf("explicit id mapping did not win over fallback fields: %v", paths)
+	}
+	if _, ok := paths["legacy_id"]; !ok {
+		t.Fatalf("explicit legacy_id mapping missing: %v", paths)
+	}
+}
+
+func TestGetColumnToIndexPathSkipsDatabaseIgnoredAndUnexportedFields(t *testing.T) {
+	type Row struct {
+		ID        int `db:"id"`
+		Transient int `db:"-"`
+		private   int
+	}
+	_ = Row{private: 1}.private
+
+	paths := getColumnToIndexPath(reflect.TypeOf(Row{}))
+	if _, ok := paths["transient"]; ok {
+		t.Fatalf("database-ignored field was mapped as a fallback column: %v", paths)
+	}
+	if _, ok := paths["private"]; ok {
+		t.Fatalf("unexported field was mapped as a column: %v", paths)
+	}
+}
+
 func TestStructScanDests(t *testing.T) {
 	type User struct {
 		ID   int    `db:"id"`

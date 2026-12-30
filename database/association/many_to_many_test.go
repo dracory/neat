@@ -1,6 +1,7 @@
 package association
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -106,10 +107,10 @@ func TestBuildParentLockSQL(t *testing.T) {
 		placeholder string
 		expected    string
 	}{
-		{"sqlserver", "@p1", "SELECT [id] FROM [users] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @p1"},
+		{"sqlserver", "@p1", `SELECT "id" FROM "users" WITH (UPDLOCK, HOLDLOCK) WHERE "id" = @p1`},
 		{"postgres", "$1", `SELECT "id" FROM "users" WHERE "id" = $1 FOR UPDATE`},
 		{"mysql", "?", "SELECT `id` FROM `users` WHERE `id` = ? FOR UPDATE"},
-		{"oracle", ":1", `SELECT "id" FROM "users" WHERE "id" = :1 FOR UPDATE`},
+		{"oracle", ":1", `SELECT "ID" FROM "USERS" WHERE "ID" = :1 FOR UPDATE`},
 	}
 	for _, tt := range tests {
 		actual, err := buildParentLockSQL("users", "id", tt.dialect, tt.placeholder)
@@ -150,5 +151,48 @@ func TestBuildPositiveInChunksSQL(t *testing.T) {
 	}
 	if strings.Count(sql, " IN ") != 2 || !strings.Contains(sql, " OR ") {
 		t.Fatalf("Expected two ORed positive IN chunks, got %q", sql[:160])
+	}
+	if !strings.Contains(sql, `"ROLE_ID"`) {
+		t.Fatalf("Expected Oracle membership column to use normalized uppercase quoting, got %q", sql[:80])
+	}
+}
+
+func TestBuildParentLockSQLQuotesCustomTableName(t *testing.T) {
+	sql, err := buildParentLockSQL("user-accounts", "id", "postgres", "$1")
+	if err != nil {
+		t.Fatalf("buildParentLockSQL rejected a custom table name: %v", err)
+	}
+	expected := `SELECT "id" FROM "user-accounts" WHERE "id" = $1 FOR UPDATE`
+	if sql != expected {
+		t.Fatalf("Unexpected custom table lock SQL: got %q, expected %q", sql, expected)
+	}
+}
+
+func TestAssociationKeyResolverIgnoresRenamedAndJSONHiddenFallbacks(t *testing.T) {
+	type renamedKeyModel struct {
+		ID uint `db:"legacy_id"`
+		Id uint
+	}
+	renamed := renamedKeyModel{ID: 7, Id: 12}
+	field, _ := getFieldByTagOrName(reflect.ValueOf(&renamed).Elem(), "id")
+	if !field.IsValid() || field.Uint() != 12 {
+		t.Fatalf("renamed explicit field shadowed the real id key; valid=%v value=%v", field.IsValid(), field)
+	}
+
+	type onlyRenamedKeyModel struct {
+		ID uint `db:"legacy_id"`
+	}
+	onlyRenamed := onlyRenamedKeyModel{ID: 7}
+	if field, _ := getFieldByTagOrName(reflect.ValueOf(&onlyRenamed).Elem(), "id"); field.IsValid() {
+		t.Fatalf("renamed explicit field resolved as id through a derived alias")
+	}
+
+	type jsonHiddenKeyModel struct {
+		ID uint `json:"-"`
+	}
+	hidden := jsonHiddenKeyModel{ID: 12}
+	field, _ = getFieldByTagOrName(reflect.ValueOf(&hidden).Elem(), "id")
+	if !field.IsValid() || field.Uint() != 12 {
+		t.Fatalf("json-hidden key did not resolve by database field name; valid=%v value=%v", field.IsValid(), field)
 	}
 }

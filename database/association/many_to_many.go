@@ -456,23 +456,56 @@ func quoteAssociationTableName(table string, dialect string) (string, error) {
 	parts := strings.Split(table, ".")
 	quoted := make([]string, len(parts))
 	for i, part := range parts {
-		if !isValidIdentifier(part) {
+		if part == "" {
 			return "", fmt.Errorf("invalid parent table identifier: %s", table)
 		}
-		quoted[i] = quoteAssociationIdentifier(part, dialect)
+		quoted[i] = quoteLooseAssociationIdentifier(part, dialect)
 	}
 	return strings.Join(quoted, "."), nil
 }
 
-func quoteAssociationIdentifier(identifier string, dialect string) string {
-	switch dialect {
-	case "mysql":
-		return "`" + identifier + "`"
-	case "sqlserver":
-		return "[" + identifier + "]"
-	default:
-		return `"` + identifier + `"`
+func associationIdentifierQuoteChar(dialect string) string {
+	if dialect == "mysql" {
+		return "`"
 	}
+	return `"`
+}
+
+func quoteAssociationIdentifier(identifier string, dialect string) string {
+	if dialect == "oracle" {
+		identifier = strings.ToUpper(identifier)
+	}
+	quote := associationIdentifierQuoteChar(dialect)
+	return quote + strings.ReplaceAll(identifier, quote, quote+quote) + quote
+}
+
+func quoteLooseAssociationIdentifier(identifier string, dialect string) string {
+	if dialect == "oracle" {
+		identifier = strings.ToUpper(identifier)
+	}
+	quote := associationIdentifierQuoteChar(dialect)
+	if isSafelyQuotedAssociationIdentifier(identifier, quote) {
+		return identifier
+	}
+	return quote + strings.ReplaceAll(identifier, quote, quote+quote) + quote
+}
+
+func isSafelyQuotedAssociationIdentifier(identifier, quote string) bool {
+	if len(identifier) < 2 || !strings.HasPrefix(identifier, quote) || !strings.HasSuffix(identifier, quote) {
+		return false
+	}
+	inner := identifier[len(quote) : len(identifier)-len(quote)]
+	for i := 0; i < len(inner); {
+		if strings.HasPrefix(inner[i:], quote+quote) {
+			i += len(quote) * 2
+			continue
+		}
+		if strings.HasPrefix(inner[i:], quote) {
+			return false
+		}
+		i++
+	}
+	return true
 }
 
 func inferAssociationTableName(model any) string {

@@ -680,6 +680,17 @@ func TestManyToManyExplicitKeyTagPrecedesIgnoredFallback(t *testing.T) {
 	if len(loaded.Roles) != 1 || loaded.Roles[0].ID != "r1" {
 		t.Fatalf("relation load used the wrong parent key, got %#v", loaded.Roles)
 	}
+
+	var eagerAccounts []Account
+	if err := q.Model(&Account{}).With("Roles").Find(&eagerAccounts); err != nil {
+		t.Fatalf("eager Find with explicit key tag failed: %v", err)
+	}
+	if len(eagerAccounts) != 1 || len(eagerAccounts[0].Roles) != 1 || eagerAccounts[0].Roles[0].ID != "r1" {
+		t.Fatalf("eager relation load used the wrong scanned parent key, got %#v", eagerAccounts)
+	}
+	if eagerAccounts[0].RecordID != "real" {
+		t.Fatalf("explicitly mapped key was not scanned into RecordID: %#v", eagerAccounts[0])
+	}
 }
 
 func TestManyToManyOrConstraintsQuoteReservedColumns(t *testing.T) {
@@ -729,5 +740,80 @@ func TestManyToManyMembershipClausesChunkOracleInLists(t *testing.T) {
 	}
 	if clauses[0]._type != "and" || clauses[1]._type != "or" || !strings.HasPrefix(clauses[0].query, "( ") || !strings.HasSuffix(clauses[1].query, ")") {
 		t.Fatalf("Unexpected membership clause shape: %#v", clauses)
+	}
+}
+
+func TestManyToManyFindIgnoresUnexportedWildcardFields(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+	if _, err := db.Exec("ALTER TABLE roles ADD COLUMN internal_note TEXT"); err != nil {
+		t.Fatalf("Failed to add private-field column: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1)"); err != nil {
+		t.Fatalf("Failed to insert pivot row: %v", err)
+	}
+
+	type Role struct {
+		ID           uint   `db:"id"`
+		Name         string `db:"name"`
+		internalNote *string
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	user := User{ID: 1, Name: "John"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	var roles []Role
+	if err := q.Model(&user).Association("Roles").Find(&roles); err != nil {
+		t.Fatalf("Find with an unexported wildcard field failed: %v", err)
+	}
+	if len(roles) != 1 || roles[0].Name != "admin" || roles[0].internalNote != nil {
+		t.Fatalf("Unexpected roles after private-field scan: %#v", roles)
+	}
+}
+
+func TestManyToManyJSONHiddenKeyRemainsDatabaseKey(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	statements := []string{
+		"CREATE TABLE accounts (id TEXT PRIMARY KEY)",
+		"CREATE TABLE roles (id TEXT PRIMARY KEY)",
+		"CREATE TABLE account_roles (account_id TEXT NOT NULL, role_id TEXT NOT NULL, PRIMARY KEY (account_id, role_id))",
+		"INSERT INTO accounts (id) VALUES ('a1')",
+		"INSERT INTO roles (id) VALUES ('r1')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		ID string `db:"id"`
+	}
+	type Account struct {
+		ID    string `json:"-"`
+		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_id;relatedPivotKey:role_id"`
+	}
+
+	account := Account{ID: "a1"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	if err := q.Model(&account).Association("Roles").Attach("r1"); err != nil {
+		t.Fatalf("Attach with json-hidden key failed: %v", err)
+	}
+
+	var accounts []Account
+	if err := q.Model(&Account{}).With("Roles").Find(&accounts); err != nil {
+		t.Fatalf("eager Find with json-hidden key failed: %v", err)
+	}
+	if len(accounts) != 1 || accounts[0].ID != "a1" || len(accounts[0].Roles) != 1 || accounts[0].Roles[0].ID != "r1" {
+		t.Fatalf("json-hidden key did not round trip through scanning and eager loading: %#v", accounts)
 	}
 }

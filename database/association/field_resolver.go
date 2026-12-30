@@ -26,8 +26,8 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 
 	for i := 0; i < val.NumField(); i++ {
 		structField := val.Type().Field(i)
-		column, ignored := associationFieldColumnTag(structField)
-		if ignored || column == "" {
+		column, explicit, ignored := structref.FieldColumnMapping(structField)
+		if ignored || !explicit || column == "" {
 			continue
 		}
 		field := val.Field(i)
@@ -41,7 +41,8 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 	// RecordID `db:"id"` mapping.
 	for i := 0; i < val.NumField(); i++ {
 		structField := val.Type().Field(i)
-		if _, ignored := associationFieldColumnTag(structField); ignored {
+		_, explicit, ignored := structref.FieldColumnMapping(structField)
+		if ignored || explicit {
 			continue
 		}
 		field := val.Field(i)
@@ -50,23 +51,23 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 		}
 	}
 
-	if field := usableNamedField(val, fieldName); field.IsValid() {
+	if field := usableNamedField(val, fieldName, true); field.IsValid() {
 		return field, nil
 	}
 
 	pascalCase := str.Of(fieldName).Studly().String()
-	if field := usableNamedField(val, pascalCase); field.IsValid() {
+	if field := usableNamedField(val, pascalCase, false); field.IsValid() {
 		return field, nil
 	}
 
 	if !strings.Contains(fieldName, "_") {
-		if field := usableNamedField(val, strings.ToUpper(fieldName)); field.IsValid() {
+		if field := usableNamedField(val, strings.ToUpper(fieldName), false); field.IsValid() {
 			return field, nil
 		}
 	}
 
 	if strings.HasSuffix(pascalCase, "Id") {
-		if field := usableNamedField(val, strings.TrimSuffix(pascalCase, "Id")+"ID"); field.IsValid() {
+		if field := usableNamedField(val, strings.TrimSuffix(pascalCase, "Id")+"ID", false); field.IsValid() {
 			return field, nil
 		}
 	}
@@ -74,12 +75,13 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 	return reflect.Value{}, nil
 }
 
-func usableNamedField(val reflect.Value, name string) reflect.Value {
+func usableNamedField(val reflect.Value, name string, allowExplicit bool) reflect.Value {
 	structField, ok := val.Type().FieldByName(name)
 	if !ok {
 		return reflect.Value{}
 	}
-	if _, ignored := associationFieldColumnTag(structField); ignored {
+	_, explicit, ignored := structref.FieldColumnMapping(structField)
+	if ignored || (explicit && !allowExplicit) {
 		return reflect.Value{}
 	}
 	field := val.FieldByIndex(structField.Index)
@@ -87,37 +89,4 @@ func usableNamedField(val reflect.Value, name string) reflect.Value {
 		return reflect.Value{}
 	}
 	return field
-}
-
-func associationFieldColumnTag(field reflect.StructField) (column string, ignored bool) {
-	for _, tag := range []string{"db", "neat", "gorm"} {
-		raw := field.Tag.Get(tag)
-		if raw == "" {
-			continue
-		}
-		if raw == "-" {
-			return "", true
-		}
-		part := strings.SplitN(raw, ";", 2)[0]
-		if strings.HasPrefix(part, "column:") {
-			return strings.TrimPrefix(part, "column:"), false
-		}
-		if tag == "db" || tag == "neat" {
-			return part, false
-		}
-	}
-
-	if raw := field.Tag.Get("json"); raw != "" {
-		if raw == "-" {
-			return "", true
-		}
-		name := strings.SplitN(raw, ",", 2)[0]
-		if name == "-" {
-			return "", true
-		}
-		if name != "" {
-			return name, false
-		}
-	}
-	return "", false
 }

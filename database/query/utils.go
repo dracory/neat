@@ -62,29 +62,41 @@ func camelToSnake(s string) string {
 	return structref.CamelToSnake(s)
 }
 
-func getColumnToIndexPath(t reflect.Type) map[string][]int {
-	m := make(map[string][]int)
+type columnPathCandidate struct {
+	column   string
+	path     []int
+	explicit bool
+}
+
+func appendIndexPath(prefix []int, indexes ...int) []int {
+	path := make([]int, 0, len(prefix)+len(indexes))
+	path = append(path, prefix...)
+	path = append(path, indexes...)
+	return path
+}
+
+func collectColumnPathCandidates(t reflect.Type, prefix []int) []columnPathCandidate {
+	var candidates []columnPathCandidate
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		path := appendIndexPath(prefix, i)
+
 		// Anonymous structs that implement driver.Valuer are bound/scanned as
 		// single columns (see extractStructColumnsAndValues), not flattened.
+		// Recurse before the exported check so exported fields promoted through
+		// an unexported embedded type remain scannable.
 		if f.Anonymous && f.Type.Kind() == reflect.Struct && !typeImplementsValuer(f.Type) {
-			for k, path := range getColumnToIndexPath(f.Type) {
-				if _, ok := m[k]; !ok {
-					newPath := make([]int, len(path)+1)
-					newPath[0] = i
-					copy(newPath[1:], path)
-					m[k] = newPath
-				}
-			}
+			candidates = append(candidates, collectColumnPathCandidates(f.Type, path)...)
 			continue
 		}
+		if !f.IsExported() {
+			continue
+		}
+
 		// Handle named wrapper structs consisting solely of time.Time fields
 		// (e.g., orm.CreatedAt, orm.UpdatedAt, orm.Timestamps). Map each
 		// inner field's column name to a path through the wrapper so
-		// scanned values reach the inner time.Time fields. This mirrors
-		// unwrapTimeColumns in the SELECT path (builder_extract.go) — both
-		// must resolve the same columns.
+		// scanned values reach the inner time.Time fields.
 		fieldType := f.Type
 		if fieldType.Kind() == reflect.Pointer {
 			fieldType = fieldType.Elem()
@@ -92,17 +104,47 @@ func getColumnToIndexPath(t reflect.Type) map[string][]int {
 		if fieldType.Kind() == reflect.Struct && fieldType != reflect.TypeOf(time.Time{}) {
 			if innerFields, ok := unwrapTimeFields(fieldType); ok {
 				for _, innerField := range innerFields {
-					col := strings.ToLower(structFieldColumnName(innerField))
-					if _, exists := m[col]; !exists {
-						m[col] = []int{i, innerField.Index[0]}
+					col, explicit, ignored := structref.FieldColumnMapping(innerField)
+					if ignored || col == "" {
+						continue
 					}
+					candidates = append(candidates, columnPathCandidate{
+						column:   strings.ToLower(col),
+						path:     appendIndexPath(path, innerField.Index...),
+						explicit: explicit,
+					})
 				}
 				continue
 			}
 		}
-		col := strings.ToLower(structFieldColumnName(f))
-		if _, ok := m[col]; !ok {
-			m[col] = f.Index
+
+		col, explicit, ignored := structref.FieldColumnMapping(f)
+		if ignored || col == "" {
+			continue
+		}
+		candidates = append(candidates, columnPathCandidate{
+			column:   strings.ToLower(col),
+			path:     path,
+			explicit: explicit,
+		})
+	}
+	return candidates
+}
+
+func getColumnToIndexPath(t reflect.Type) map[string][]int {
+	candidates := collectColumnPathCandidates(t, nil)
+	m := make(map[string][]int)
+	// Explicit column mappings win over inferred names regardless of field order.
+	// Within each pass the first field wins, preserving the previous duplicate
+	// resolution behavior.
+	for _, explicitPass := range []bool{true, false} {
+		for _, candidate := range candidates {
+			if candidate.explicit != explicitPass {
+				continue
+			}
+			if _, exists := m[candidate.column]; !exists {
+				m[candidate.column] = candidate.path
+			}
 		}
 	}
 	return m
@@ -143,6 +185,11 @@ func structScanDests(v reflect.Value, columns []string) []any {
 		key := strings.ToLower(col)
 		if path, ok := colToPath[key]; ok {
 			field := v.FieldByIndex(path)
+			if !field.CanInterface() {
+				var placeholder any
+				dests[i] = &placeholder
+				continue
+			}
 			ft := field.Type()
 			// Use nullable wrappers for non-pointer value types so NULL doesn't
 			// cause "converting NULL to T is unsupported" scan errors.
@@ -178,7 +225,7 @@ func copyScanResults(v reflect.Value, columns []string, dests []any) {
 			continue
 		}
 		field := v.FieldByIndex(path)
-		if !field.CanSet() {
+		if !field.CanSet() || !field.CanInterface() {
 			continue
 		}
 		dest := dests[i]
@@ -220,7 +267,7 @@ func copyScanResults(v reflect.Value, columns []string, dests []any) {
 		}
 
 		// For addressable fields that were scanned directly, nothing to do.
-		if field.CanAddr() && reflect.ValueOf(dest) == reflect.ValueOf(field.Addr().Interface()) {
+		if field.CanAddr() && field.CanInterface() && reflect.ValueOf(dest) == reflect.ValueOf(field.Addr().Interface()) {
 			continue
 		}
 
