@@ -123,12 +123,25 @@ db.Query().Limit(100).Get(&amp;users)</code></pre>
 var users []User
 db.Query().Get(&amp;users)
 for _, user := range users {
-    db.Query().Load(&amp;user, "posts") // Additional query for each user
+    db.Query().Load(&amp;user, "Posts") // Additional query for each user
 }
 
 // Good - eager loading
 var users []User
-db.Query().With("posts").Get(&amp;users) // Single query with JOIN</code></pre>
+db.Query().With("Posts").Get(&amp;users) // Eager-load Posts with the user query</code></pre>
+
+    <h2>Query Result Caching</h2>
+
+    <p>Use query caching for repeated read-heavy queries whose underlying tables change less frequently than they are read.</p>
+
+    <pre><code>var users []User
+err := db.Query().
+    Cache(5*time.Minute).
+    CacheTags("users").
+    Where("active", true).
+    Find(&amp;users)</code></pre>
+
+    <p>Cached reads use a bounded in-memory backend by default. Use the Redis backend for sharing across processes. Successful model writes automatically invalidate entries tagged for their table, but raw <code>Exec</code> writes require manual key or tag invalidation. Review the safety rules in <a href="query-caching.html">Query Caching</a> before caching queries with joins, relationships, replicas, transactions, or caller-populated destinations.</p>
 
     <div class="footer">
         <p>Neat ORM Documentation</p>

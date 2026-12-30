@@ -41,7 +41,7 @@
     <h2>Overview</h2>
     <p>This document compares the developer experience, ease of use, and features of Neat ORM with Jone, a Go database query builder with a migration CLI that supports PostgreSQL and MySQL.</p>
     <h2>Why Neat Wins?</h2>
-    <p><strong>Neat ORM wins when you need a full ORM with models, associations, observers, soft deletes, factories, and seeders rather than just a query builder with migrations.</strong> Jone is a capable query builder with an excellent migration CLI, but it is not an ORM. It lacks models, relationships, lifecycle hooks, soft deletes, and testing tools. Neat provides a complete ORM solution with BelongsTo, HasMany, HasOne associations, observers, soft deletes, built-in factories, and seeders. If you need a full-featured ORM with all standard capabilities, Neat is the clear winner.</p>
+    <p><strong>Neat ORM wins when you need a full ORM with models, associations, observers, soft deletes, factories, and seeders rather than just a query builder with migrations.</strong> Jone is a capable query builder with an excellent migration CLI, but it is not an ORM. It lacks models, relationships, lifecycle hooks, soft deletes, and testing tools. Neat provides a complete ORM solution with BelongsTo, HasMany, HasOne, and ManyToMany associations, observers, soft deletes, built-in factories, and seeders. If you need a full-featured ORM with all standard capabilities, Neat is the clear winner.</p>
     <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 1.5rem; border-radius: 8px; margin: 2rem 0;">
         <h3 style="color: white; margin-top: 0;">🚀 Neat ORM's Migration Advantage</h3>
         <p style="margin-bottom: 0;"><strong>Most Go ORMs lack comprehensive schema migration support.</strong> Neat ORM includes a complete migration system with schema builder, rollback support, and ORM driver integration - something most competitors either lack entirely or require third-party tools for.</p>
@@ -67,6 +67,8 @@
     <li><strong>Sugar Methods</strong>: CountAsVar, FirstAsVar, etc.</li>
     <li><strong>ToSql Interface</strong>: SQL generation without execution</li>
     <li><strong>Security Hardening</strong>: SQL injection prevention with identifier validation</li>
+<li><strong>Query Caching</strong>: TTL-backed query result caching with memory/Redis backends, automatic table invalidation, and tags</li>
+<li><strong>ManyToMany Associations</strong>: Pivot-table relationships with attach, detach, sync, pivot metadata, and eager loading</li>
     </ul>
     <h3>Jone</h3>
     <ul>
@@ -125,7 +127,7 @@
     </tr>
     <tr>
     <td><strong>Associations</strong></td>
-    <td>BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany</td>
+    <td>BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany</td>
     <td>Not supported</td>
     </tr>
     <tr>
@@ -284,7 +286,7 @@
     <ul>
     <li><strong>Full ORM models</strong>: Complete model support with relationships</li>
     <li><strong>Struct tags</strong>: Schema defined via Go struct tags</li>
-    <li><strong>Relationships</strong>: BelongsTo, HasMany, HasOne associations</li>
+    <li><strong>Relationships</strong>: BelongsTo, HasMany, HasOne, and ManyToMany associations</li>
     <li><strong>Soft deletes</strong>: Built-in soft delete support</li>
     <li><strong>Observers</strong>: Model lifecycle observers</li>
     <li><strong>Timestamps</strong>: Automatic timestamp management</li>
@@ -590,7 +592,7 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>Associations (BelongsTo/HasMany/HasOne)</strong></td>
+<td><strong>Basic Associations (BelongsTo/HasMany/HasOne)</strong></td>
 <td>✅</td>
 <td>❌</td>
 </tr>
@@ -660,8 +662,13 @@
 <td>⚠️</td>
 </tr>
 <tr>
-<td><strong>ManyToMany Relationships</strong></td>
+<td><strong>Query Result Caching</strong></td>
+<td>✅</td>
 <td>❌</td>
+</tr>
+<tr>
+<td><strong>ManyToMany Relationships</strong></td>
+<td>✅</td>
 <td>❌</td>
 </tr>
 </tbody>

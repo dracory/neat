@@ -327,6 +327,17 @@ const No  = "no"</code></pre>
         <li><code>Restore(model ...any) (sql.Result, error)</code> - Deprecated alias for RestoreSoftDeleted</li>
     </ul>
 
+    <h3>Query Cache Methods</h3>
+
+    <ul class="method-list">
+        <li><code>Cache(args ...any) Query</code> - Cache the next terminal read; supports <code>Cache()</code>, <code>Cache(ttl)</code>, <code>Cache(key)</code>, and <code>Cache(key, ttl)</code></li>
+        <li><code>CacheTags(tags ...string) Query</code> - Add tags to the next cached read for grouped invalidation</li>
+        <li><code>CacheInvalidate(keys ...string) error</code> - Remove custom-keyed cache entries in the database cache namespace</li>
+        <li><code>CacheInvalidateTags(tags ...string) error</code> - Invalidate all cache entries carrying any of the tags</li>
+    </ul>
+
+    <p>See <a href="query-caching.html">Query Caching</a> for backend configuration, automatic table invalidation, identity rules, and safety limitations.</p>
+
     <h3>Relationship Methods</h3>
 
     <ul class="method-list">
@@ -618,7 +629,7 @@ blueprint.Timestamp(constants.DeletedAtColumnName).Default(constants.MaxSoftDele
 
     <h2>Association Methods</h2>
 
-    <p>Association methods handle model relationships (BelongsTo, HasOne, HasMany, Polymorphic):</p>
+    <p>Association methods handle model relationships (BelongsTo, HasOne, HasMany, ManyToMany, Polymorphic):</p>
 
     <ul class="method-list">
         <li><code>Find(out any, conds ...any) error</code> - Find related records</li>
@@ -626,7 +637,11 @@ blueprint.Timestamp(constants.DeletedAtColumnName).Default(constants.MaxSoftDele
         <li><code>Replace(values ...any) error</code> - Replace association</li>
         <li><code>Delete(values ...any) error</code> - Delete from association</li>
         <li><code>Clear() error</code> - Clear association</li>
-        <li><code>Count() (int64, error)</code> - Return association count</li>
+        <li><code>Count() int64</code> - Return association count</li>
+        <li><code>Attach(values ...any) error</code> - Attach related models or IDs through a many-to-many pivot table</li>
+        <li><code>AttachWithPivot(value any, pivotData map[string]any) error</code> - Attach one related model or ID with additional pivot data</li>
+        <li><code>Detach(values ...any) error</code> - Detach related models or IDs through a many-to-many pivot table</li>
+        <li><code>Sync(values ...any) error</code> - Synchronize a many-to-many pivot table with the given models or IDs</li>
         <li><code>Query() Query</code> - Get association query</li>
         <li><code>Model() any</code> - Get associated model</li>
         <li><code>AssociationName() string</code> - Get association name</li>

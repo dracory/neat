@@ -71,7 +71,7 @@
 <li><strong>ORM Features</strong>: Models, relationships, migrations</li>
 <li><strong>Database Support</strong>: MySQL, PostgreSQL, SQLite, SQL Server, Turso, Oracle, Azure Table Storage, CSVDB, JSONDB, XMLDB</li>
 <li><strong>Migrations</strong>: Built-in migration system</li>
-<li><strong>Associations</strong>: BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany</li>
+<li><strong>Associations</strong>: BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany</li>
 <li><strong>Soft Deletes</strong>: Built-in soft delete support with multiple strategies (NULL-based and max-date sentinel)</li>
 <li><strong>Transactions</strong>: Transaction support with savepoints and callbacks</li>
 <li><strong>Observers</strong>: Model lifecycle observers</li>
@@ -88,6 +88,8 @@
 <li><strong>Sugar Methods</strong>: CountAsVar, FirstAsVar, etc.</li>
 <li><strong>ToSql Interface</strong>: SQL generation without execution</li>
 <li><strong>Security Hardening</strong>: SQL injection prevention with identifier validation</li>
+<li><strong>Query Caching</strong>: TTL-backed query result caching with memory/Redis backends, automatic table invalidation, and tags</li>
+<li><strong>ManyToMany Associations</strong>: Pivot-table relationships with attach, detach, sync, pivot metadata, and eager loading</li>
 </ul>
 <h2>Goravel (GORM)</h2>
 <h3>Architecture</h3>
@@ -163,7 +165,7 @@
 </tr>
 <tr>
 <td><strong>Associations</strong></td>
-<td>BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany</td>
+<td>BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany</td>
 <td>All relationship types</td>
 </tr>
 <tr>
@@ -285,7 +287,6 @@
 <li>Newer codebase (less battle-tested)</li>
 <li>Smaller community (fewer eyes on code)</li>
 <li>Limited to database operations only</li>
-<li>Fewer relationship types (no ManyToMany yet)</li>
 <li>No built-in auth or routing</li>
 </ul>
 <h3>Goravel (GORM)</h3>
@@ -319,13 +320,12 @@
 </ul>
 <h2>Conclusion</h2>
 <p>Both Neat ORM and Goravel provide excellent developer experiences, but serve different use cases:</p>
-<p><strong>Neat ORM</strong>: Feature-rich standalone ORM with Laravel Eloquent-like API, built-in schema builder, seeders, factories, view management, array-backed sources, sugar methods, savepoints, and security hardening. Ideal for developers who want a comprehensive ORM they can use in any Go project without framework dependencies.</p>
-<p><strong>Goravel</strong>: Full-stack web framework with GORM ORM, supporting more databases (MariaDB, TiDB, ClickHouse, GaussDB) and ManyToMany relationships. Ideal for developers building complete web applications who want an all-in-one solution with auth, routing, and more.</p>
+<p><strong>Neat ORM</strong>: Feature-rich standalone ORM with Laravel Eloquent-like API, built-in schema builder, seeders, factories, view management, array-backed sources, query caching, many-to-many associations, sugar methods, savepoints, and security hardening. Ideal for developers who want a comprehensive ORM they can use in any Go project without framework dependencies.</p>
+<p><strong>Goravel</strong>: Full-stack web framework with GORM ORM, supporting more databases (MariaDB, TiDB, ClickHouse, GaussDB). Ideal for developers building complete web applications who want an all-in-one solution with auth, routing, and more.</p>
 <p>The choice depends on your priorities:
 - <strong>Standalone vs framework</strong>: Neat ORM is a standalone ORM; Goravel is a full-stack web framework
-- <strong>Feature breadth</strong>: Neat ORM has more built-in ORM features (schema builder, seeders, factories, views, array-backed sources, sugar methods, security hardening, polymorphic associations, savepoints)
+- <strong>Feature breadth</strong>: Neat ORM has more built-in ORM features (schema builder, seeders, factories, views, array-backed sources, query caching, many-to-many associations, sugar methods, security hardening, polymorphic associations, savepoints)
 - <strong>Database breadth</strong>: Goravel supports more databases (MariaDB, TiDB, ClickHouse, GaussDB); Neat ORM supports Turso and full Oracle
-- <strong>Relationship types</strong>: Goravel supports ManyToMany; Neat ORM does not
 - <strong>Framework features</strong>: Goravel provides auth, routing, middleware, and validation</p>
 <h2>References</h2>
 <ul>
@@ -476,7 +476,7 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>Associations (BelongsTo/HasMany/HasOne)</strong></td>
+<td><strong>Basic Associations (BelongsTo/HasMany/HasOne)</strong></td>
 <td>✅</td>
 <td>✅</td>
 </tr>
@@ -546,8 +546,13 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>ManyToMany Relationships</strong></td>
+<td><strong>Query Result Caching</strong></td>
+<td>✅</td>
 <td>❌</td>
+</tr>
+<tr>
+<td><strong>ManyToMany Relationships</strong></td>
+<td>✅</td>
 <td>✅</td>
 </tr>
 </tbody>

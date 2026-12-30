@@ -41,7 +41,7 @@
 <h2>Overview</h2>
 <p>This document compares the developer experience, ease of use, and features of Neat ORM with Xorm, a simple and powerful ORM for Go.</p>
 <h2>Why Neat Wins?</h2>
-<p><strong>Neat ORM wins when you prefer Laravel Eloquent-like API and need built-in migrations, factories, and seeders with modern development practices.</strong> While Xorm offers excellent features like caching, optimistic locking, and reverse engineering, Neat provides a more familiar API for Laravel developers and comprehensive testing infrastructure out of the box. If you value Laravel-like patterns, built-in testing tools, and modern security hardening over Xorm's specific features like caching and reverse engineering, Neat is the better choice.</p>
+<p><strong>Neat ORM wins when you prefer Laravel Eloquent-like API and need built-in migrations, factories, and seeders with modern development practices.</strong> Both ORMs provide query caching, while Xorm additionally offers optimistic locking and reverse engineering. Neat provides a more familiar API for Laravel developers and comprehensive testing infrastructure out of the box. If you value Laravel-like patterns, built-in testing tools, and modern security hardening over Xorm's specific features like optimistic locking and reverse engineering, Neat is the better choice.</p>
 <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 1.5rem; border-radius: 8px; margin: 2rem 0;">
     <h3 style="color: white; margin-top: 0;">🚀 Neat ORM's Migration Advantage</h3>
     <p style="margin-bottom: 0;"><strong>Most Go ORMs lack comprehensive schema migration support.</strong> Neat ORM includes a complete migration system with schema builder, rollback support, and ORM driver integration - something most competitors either lack entirely or require third-party tools for.</p>
@@ -66,6 +66,8 @@
 <li><strong>Sugar Methods</strong>: CountAsVar, FirstAsVar, etc.</li>
 <li><strong>ToSql Interface</strong>: SQL generation without execution</li>
 <li><strong>Security Hardening</strong>: SQL injection prevention with identifier validation</li>
+<li><strong>Query Caching</strong>: TTL-backed query result caching with memory/Redis backends, automatic table invalidation, and tags</li>
+<li><strong>ManyToMany Associations</strong>: Pivot-table relationships with attach, detach, sync, pivot metadata, and eager loading</li>
 </ul>
 <h3>Xorm</h3>
 <ul>
@@ -121,12 +123,12 @@
 </tr>
 <tr>
 <td><strong>Associations</strong></td>
-<td>BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany</td>
+<td>BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany</td>
 <td>Supports associations</td>
 </tr>
 <tr>
 <td><strong>Caching</strong></td>
-<td>Not included</td>
+<td>TTL-backed query result caching with memory/Redis backends, automatic invalidation, and tags</td>
 <td>Built-in caching</td>
 </tr>
 <tr>
@@ -251,7 +253,6 @@
 <ul>
 <li>Newer codebase (less battle-tested)</li>
 <li>Smaller community</li>
-<li>No built-in caching</li>
 <li>No optimistic locking</li>
 <li>No reverse engineering</li>
 </ul>
@@ -277,7 +278,6 @@
 </ul>
 <h3>Choose Xorm If:</h3>
 <ul>
-<li>You need built-in caching</li>
 <li>You need optimistic locking</li>
 <li>You want reverse engineering (models from DB)</li>
 <li>You prefer simple, efficient code</li>
@@ -287,14 +287,14 @@
 </ul>
 <h2>Conclusion</h2>
 <p>Both Neat ORM and Xorm are capable ORMs with different strengths:</p>
-<p><strong>Neat ORM</strong>: Feature-rich Laravel Eloquent-like API with built-in migrations, seeders, factories, view management, array-backed sources, sugar methods, savepoints, and security hardening. Ideal for developers who want a comprehensive ORM with modern conveniences.</p>
-<p><strong>Xorm</strong>: Mature ORM with caching, optimistic locking, and reverse engineering. Supports more databases (MariaDB, TiDB, CockroachDB). Ideal for developers who need these specific features and value an established codebase.</p>
+<p><strong>Neat ORM</strong>: Feature-rich Laravel Eloquent-like API with built-in migrations, seeders, factories, view management, array-backed sources, query caching, many-to-many associations, sugar methods, savepoints, and security hardening. Ideal for developers who want a comprehensive ORM with modern conveniences.</p>
+<p><strong>Xorm</strong>: Mature ORM with caching, optimistic locking, and reverse engineering. Supports more databases (MariaDB, TiDB, CockroachDB). Ideal for developers who need optimistic locking or reverse engineering and value an established codebase.</p>
 <p>The choice depends on your priorities:
 - <strong>API familiarity</strong>: Neat ORM offers Laravel Eloquent-like API
-- <strong>Feature breadth</strong>: Neat ORM has more built-in features (schema builder, migrations, seeders, factories, views, array-backed sources, sugar methods, security hardening, polymorphic associations, savepoints)
+- <strong>Feature breadth</strong>: Neat ORM has more built-in features (schema builder, migrations, seeders, factories, views, array-backed sources, query caching, many-to-many associations, sugar methods, security hardening, polymorphic associations, savepoints)
 - <strong>Database breadth</strong>: Xorm supports more databases (MariaDB, TiDB, CockroachDB); Neat ORM supports Turso and full Oracle
 - <strong>Maturity</strong>: Xorm has an established codebase with years of use
-- <strong>Specific features</strong>: Xorm offers caching, optimistic locking, and reverse engineering</p>
+- <strong>Specific features</strong>: Both offer query caching; Xorm additionally offers optimistic locking and reverse engineering</p>
 <h2>References</h2>
 <ul>
 <li>Neat ORM Documentation: See <code>docs/</code> directory</li>
@@ -444,7 +444,7 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>Associations (BelongsTo/HasMany/HasOne)</strong></td>
+<td><strong>Basic Associations (BelongsTo/HasMany/HasOne)</strong></td>
 <td>✅</td>
 <td>✅</td>
 </tr>
@@ -514,8 +514,13 @@
 <td>❌</td>
 </tr>
 <tr>
+<td><strong>Query Result Caching</strong></td>
+<td>✅</td>
+<td>✅</td>
+</tr>
+<tr>
 <td><strong>ManyToMany Relationships</strong></td>
-<td>❌</td>
+<td>✅</td>
 <td>❌</td>
 </tr>
 </tbody>

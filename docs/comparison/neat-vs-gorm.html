@@ -66,6 +66,8 @@
 <li><strong>Sugar Methods</strong>: CountAsVar, FirstAsVar, etc.</li>
 <li><strong>ToSql Interface</strong>: SQL generation without execution</li>
 <li><strong>Security Hardening</strong>: SQL injection prevention with identifier validation</li>
+<li><strong>Query Caching</strong>: TTL-backed query result caching with memory/Redis backends, automatic table invalidation, and tags</li>
+<li><strong>ManyToMany Associations</strong>: Pivot-table relationships with attach, detach, sync, pivot metadata, and eager loading</li>
 </ul>
 <h3>GORM</h3>
 <ul>
@@ -124,7 +126,7 @@
 </tr>
 <tr>
 <td><strong>Associations</strong></td>
-<td>BelongsTo, HasMany, HasOne, PolymorphicBelongsTo, PolymorphicHasMany</td>
+<td>BelongsTo, HasMany, HasOne, ManyToMany, PolymorphicBelongsTo, PolymorphicHasMany</td>
 <td>BelongsTo, HasMany, HasOne, Many2Many</td>
 </tr>
 <tr>
@@ -264,6 +266,7 @@
 <li><strong>BelongsTo</strong>: Parent-child relationships</li>
 <li><strong>HasMany</strong>: One-to-many relationships</li>
 <li><strong>HasOne</strong>: One-to-one relationships</li>
+<li><strong>ManyToMany</strong>: Pivot-table many-to-many relationships</li>
 <li><strong>PolymorphicBelongsTo</strong>: Polymorphic parent-child relationships</li>
 <li><strong>PolymorphicHasMany</strong>: Polymorphic one-to-many relationships</li>
 <li><strong>Eager loading</strong>: <code>With()</code> for preloading</li>
@@ -321,7 +324,6 @@
 <ul>
 <li><strong>Mature optimization</strong>: Years of performance tuning</li>
 <li><strong>Widely benchmarked</strong>: Performance well-understood</li>
-<li><strong>Caching options</strong>: Built-in caching support</li>
 <li><strong>Connection pooling</strong>: Efficient connection management</li>
 </ul>
 <h2>Strengths</h2>
@@ -351,7 +353,6 @@
 <li>Smaller community (fewer eyes on code)</li>
 <li>Less extensive ecosystem</li>
 <li>Fewer database-specific optimizations</li>
-<li>Fewer relationship types (no ManyToMany yet)</li>
 </ul>
 <h3>GORM</h3>
 <ul>
@@ -369,14 +370,13 @@
 <li>You're coming from PHP/Laravel background</li>
 <li>You want comprehensive documentation</li>
 <li>You prefer a standalone ORM without framework dependencies</li>
-<li>You need BelongsTo, HasMany, HasOne relationships</li>
+<li>You want struct-tag many-to-many pivot helpers and core query result caching</li>
 </ul>
 <h3>Choose GORM If:</h3>
 <ul>
 <li>You need a mature, battle-tested ORM</li>
 <li>Large community support is important</li>
 <li>You need extensive ecosystem and plugins</li>
-<li>You need ManyToMany relationships</li>
 <li>You want established best practices</li>
 <li>You need wide database support</li>
 <li>Community knowledge and resources are valuable</li>
@@ -384,14 +384,13 @@
 </ul>
 <h2>Conclusion</h2>
 <p>Both Neat ORM and GORM provide excellent developer experiences for Go database operations. The key differences are:</p>
-<p><strong>Neat ORM</strong>: Feature-rich Laravel Eloquent-like API with built-in migrations, seeders, factories, view management, array-backed sources, sugar methods, and security hardening. Ideal for developers who want a comprehensive ORM with modern conveniences.</p>
-<p><strong>GORM</strong>: Mature ORM with large community, extensive ecosystem, and wide database support (including MariaDB, TiDB, ClickHouse, GaussDB). Ideal for projects that need ecosystem plugins, ManyToMany relationships, or community support.</p>
+<p><strong>Neat ORM</strong>: Feature-rich Laravel Eloquent-like API with built-in migrations, seeders, factories, view management, array-backed sources, query caching, many-to-many associations, sugar methods, and security hardening. Ideal for developers who want a comprehensive ORM with modern conveniences.</p>
+<p><strong>GORM</strong>: Mature ORM with large community, extensive ecosystem, and wide database support (including MariaDB, TiDB, ClickHouse, GaussDB). Ideal for projects that need ecosystem plugins or community support.</p>
 <p>The choice depends on your priorities:
 - <strong>API familiarity</strong>: Neat ORM offers Laravel Eloquent-like API
 - <strong>Maturity and community</strong>: GORM has years of production use and large community
-- <strong>Feature breadth</strong>: Neat ORM has more built-in features (views, array-backed sources, sugar methods, security hardening, polymorphic associations)
+- <strong>Feature breadth</strong>: Neat ORM has more built-in features (views, array-backed sources, query caching, many-to-many associations, sugar methods, security hardening, polymorphic associations)
 - <strong>Database breadth</strong>: GORM supports more databases (MariaDB, TiDB, ClickHouse, GaussDB)
-- <strong>Relationship types</strong>: GORM supports ManyToMany; Neat ORM does not
 - <strong>Ecosystem needs</strong>: GORM has extensive plugins and extensions
 - <strong>Learning curve</strong>: Neat ORM may be easier for Eloquent users</p>
 <h2>References</h2>
@@ -542,7 +541,7 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>Associations (BelongsTo/HasMany/HasOne)</strong></td>
+<td><strong>Basic Associations (BelongsTo/HasMany/HasOne)</strong></td>
 <td>✅</td>
 <td>✅</td>
 </tr>
@@ -612,8 +611,13 @@
 <td>❌</td>
 </tr>
 <tr>
-<td><strong>ManyToMany Relationships</strong></td>
+<td><strong>Query Result Caching</strong></td>
+<td>✅</td>
 <td>❌</td>
+</tr>
+<tr>
+<td><strong>ManyToMany Relationships</strong></td>
+<td>✅</td>
 <td>✅</td>
 </tr>
 </tbody>

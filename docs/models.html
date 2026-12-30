@@ -295,8 +295,23 @@ type Post struct {
     ID      uint   `db:"id"`
     Title   string `db:"title"`
     UserID uint   `db:"user_id"`
-    User    User   `db:"-"`
+    User    *User  `db:"-"`
 }</code></pre>
+
+    <p>Many-to-many relationships are declared on the slice field with a pivot table tag:</p>
+
+    <pre><code>type User struct {
+    ID    uint   `db:"id"`
+    Name  string `db:"name"`
+    Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+}
+
+type Role struct {
+    ID   uint   `db:"id"`
+    Name string `db:"name"`
+}</code></pre>
+
+    <p>See <a href="associations.html">Associations</a> for key overrides, pivot metadata, timestamps, eager loading, and attach/detach/sync operations.</p>
 
     <h2>Model Scopes</h2>
 

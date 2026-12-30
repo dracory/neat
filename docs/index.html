@@ -32,7 +32,9 @@
         <h2 style="color: white; margin-top: 0; border-bottom: 1px solid rgba(255,255,255,0.3); padding-bottom: 0.5rem;">🚀 Key Advantages</h2>
         <p style="margin-bottom: 1rem;"><strong>Complete Migration System.</strong> Most Go ORMs lack comprehensive schema migration support. Neat ORM includes a complete migration system with schema builder, rollback support, and automatic tracking - something most competitors either lack entirely or require third-party tools for.</p>
         <p style="margin-bottom: 1rem;"><strong>Flat-File Querying.</strong> No other Go ORM lets you query CSV, JSON, JSONL, and XML files directly with the full query builder API &mdash; whether from separate local files on disk or embedded filesystems (<code>embed.FS</code>) compiled into your binary. Just <code>Model(neat.NewCsvFileSource("data.csv"))</code> or <code>Model(neat.NewCsvFSSource(embedFS, "data.csv"))</code> and query.</p>
-        <p style="margin-bottom: 0;"><strong>Directory Drivers (CSVDB, JSONDB, XMLDB).</strong> No other Go ORM lets you point at a directory of flat files &mdash; either on local disk or inside an embedded filesystem (<code>embed.FS</code>) &mdash; and query them as database tables with automatic type inference and bulk loading. Just set <code>Driver: "csvdb"</code> and <code>Database: "data/"</code> (plus optional <code>FS: embedFS</code>).</p>
+        <p style="margin-bottom: 1rem;"><strong>Directory Drivers (CSVDB, JSONDB, XMLDB).</strong> No other Go ORM lets you point at a directory of flat files &mdash; either on local disk or inside an embedded filesystem (<code>embed.FS</code>) &mdash; and query them as database tables with automatic type inference and bulk loading. Just set <code>Driver: "csvdb"</code> and <code>Database: "data/"</code> (plus optional <code>FS: embedFS</code>).</p>
+        <p style="margin-bottom: 1rem;"><strong>ManyToMany Associations.</strong> Declare pivot-table relationships in struct tags, then attach, detach, sync, inspect pivot rows, and eager-load related models with transactional sync semantics. See <a href="associations.html" style="color: #fff; text-decoration: underline;">Associations</a>.</p>
+        <p style="margin-bottom: 0;"><strong>Query Caching.</strong> Cache query results with TTLs, pluggable memory or Redis backends, automatic table invalidation, transactional invalidation timing, and tag-based bulk invalidation. See <a href="query-caching.html" style="color: #fff; text-decoration: underline;">Query Caching</a>.</p>
     </div>
 
     <div class="section-title">Core Documentation</div>
@@ -64,7 +66,12 @@
         <a href="associations.html" class="card">
             <span class="badge advanced">Advanced</span>
             <h2>Associations</h2>
-            <p>BelongsTo, HasMany, HasOne relationships with eager and lazy loading.</p>
+            <p>BelongsTo, HasMany, HasOne, ManyToMany, and polymorphic relationships with eager and lazy loading.</p>
+        </a>
+        <a href="query-caching.html" class="card">
+            <span class="badge advanced">Advanced</span>
+            <h2>Query Caching</h2>
+            <p>TTL-backed query result caching with pluggable backends, automatic invalidation, and tags.</p>
         </a>
         <a href="soft-deletes.html" class="card">
             <span class="badge advanced">Advanced</span>
