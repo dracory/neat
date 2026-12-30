@@ -52,7 +52,8 @@ func (q *Query) manyToManyConfigForRelation(v reflect.Value, relation string, re
 	return cfg, true
 }
 
-// relationKeyValue reads a key from a struct using db/neat column naming conventions.
+// relationKeyValue reads a key from a struct using the same explicit-tag-first
+// resolution as association writes.
 func relationKeyValue(v reflect.Value, key string) (any, error) {
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
@@ -61,39 +62,14 @@ func relationKeyValue(v reflect.Value, key string) (any, error) {
 		return nil, fmt.Errorf("key model is not a struct")
 	}
 
-	for i := 0; i < v.NumField(); i++ {
-		structField := v.Type().Field(i)
-		if structField.Tag.Get("db") == key || structField.Tag.Get("neat") == key || structFieldColumnName(structField) == key {
-			field := v.Field(i)
-			if field.CanInterface() {
-				return field.Interface(), nil
-			}
-		}
+	field, _ := association.GetFieldByTagOrName(v, key)
+	if !field.IsValid() {
+		return nil, fmt.Errorf("key field %s not found", key)
 	}
-
-	field := v.FieldByName(key)
-	if field.IsValid() && field.CanInterface() {
-		return field.Interface(), nil
+	if !field.CanInterface() {
+		return nil, fmt.Errorf("key field %s is not accessible", key)
 	}
-	pascalName := str.Of(key).Studly().String()
-	field = v.FieldByName(pascalName)
-	if field.IsValid() && field.CanInterface() {
-		return field.Interface(), nil
-	}
-	if !strings.Contains(key, "_") {
-		field = v.FieldByName(strings.ToUpper(key))
-		if field.IsValid() && field.CanInterface() {
-			return field.Interface(), nil
-		}
-	}
-	if strings.HasSuffix(pascalName, "Id") {
-		field = v.FieldByName(strings.TrimSuffix(pascalName, "Id") + "ID")
-		if field.IsValid() && field.CanInterface() {
-			return field.Interface(), nil
-		}
-	}
-
-	return nil, fmt.Errorf("key field %s not found", key)
+	return field.Interface(), nil
 }
 
 func validManyToManyIdentifiers(cfg association.ManyToManyConfig) error {
@@ -125,15 +101,47 @@ func (q *Query) manyToManyPlaceholder(n int) string {
 func prependManyToManyMembership(q *Query, column string, values []any) {
 	if len(q.wheres) > 0 {
 		q.wheres[0]._type = "and"
-		q.wheres[0].query = "(" + q.wheres[0].query
+		q.wheres[0].query = "( " + q.wheres[0].query
 		q.wheres[len(q.wheres)-1].query += ")"
 	}
-	membership := whereClause{
-		_type: "and",
-		query: fmt.Sprintf("%s IN (?)", NewBuilder(q).quoteIdentifier(column)),
-		args:  []any{values},
+	membership := manyToManyMembershipClauses(q, column, values)
+	q.wheres = append(membership, q.wheres...)
+}
+
+func manyToManyMembershipClauses(q *Query, column string, values []any) []whereClause {
+	if len(values) == 0 {
+		return []whereClause{{_type: "and", query: "1 = 0"}}
 	}
-	q.wheres = append([]whereClause{membership}, q.wheres...)
+	chunkSize := len(values)
+	if q.driver != nil && q.driver.Dialect() == "oracle" && chunkSize > 1000 {
+		chunkSize = 1000
+	}
+	if chunkSize == len(values) {
+		return []whereClause{{
+			_type: "and",
+			query: fmt.Sprintf("%s IN (?)", NewBuilder(q).quoteIdentifier(column)),
+			args:  []any{values},
+		}}
+	}
+
+	clauses := make([]whereClause, 0, (len(values)+chunkSize-1)/chunkSize)
+	for start := 0; start < len(values); start += chunkSize {
+		end := start + chunkSize
+		if end > len(values) {
+			end = len(values)
+		}
+		clauseType := "or"
+		query := fmt.Sprintf("%s IN (?)", NewBuilder(q).quoteIdentifier(column))
+		if start == 0 {
+			clauseType = "and"
+			query = "( " + query
+		}
+		if end == len(values) {
+			query += ")"
+		}
+		clauses = append(clauses, whereClause{_type: clauseType, query: query, args: []any{values[start:end]}})
+	}
+	return clauses
 }
 
 // loadManyToManyRelation loads a many-to-many relationship through its pivot table.

@@ -1,6 +1,11 @@
 package association
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	neatdriver "github.com/dracory/neat/database/driver"
+)
 
 func TestParseManyToManyTag(t *testing.T) {
 	cfg, ok := ParseManyToManyTag("many_to_many:user_roles;foreignPivotKey:account_uuid;relatedPivotKey:group_uuid;localKey:uuid;relatedKey:uuid;timestamps:true")
@@ -92,5 +97,58 @@ func TestContainsSQLBooleanOr(t *testing.T) {
 		if actual := containsSQLBooleanOr(tt.condition); actual != tt.expected {
 			t.Errorf("containsSQLBooleanOr(%q) = %v, expected %v", tt.condition, actual, tt.expected)
 		}
+	}
+}
+
+func TestBuildParentLockSQL(t *testing.T) {
+	tests := []struct {
+		dialect     string
+		placeholder string
+		expected    string
+	}{
+		{"sqlserver", "@p1", "SELECT [id] FROM [users] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @p1"},
+		{"postgres", "$1", `SELECT "id" FROM "users" WHERE "id" = $1 FOR UPDATE`},
+		{"mysql", "?", "SELECT `id` FROM `users` WHERE `id` = ? FOR UPDATE"},
+		{"oracle", ":1", `SELECT "id" FROM "users" WHERE "id" = :1 FOR UPDATE`},
+	}
+	for _, tt := range tests {
+		actual, err := buildParentLockSQL("users", "id", tt.dialect, tt.placeholder)
+		if err != nil {
+			t.Fatalf("buildParentLockSQL(%s) failed: %v", tt.dialect, err)
+		}
+		if actual != tt.expected {
+			t.Errorf("buildParentLockSQL(%s) = %q, expected %q", tt.dialect, actual, tt.expected)
+		}
+	}
+}
+
+func TestBuildDetachExceptSQLChunksOracleInLists(t *testing.T) {
+	desired := make([]any, 1001)
+	for i := range desired {
+		desired[i] = i + 1
+	}
+	sql, args := buildDetachExceptSQL("oracle", "user_roles", "user_id", "role_id", 1, desired, neatdriver.GetPlaceholderFunc("oracle"))
+	if len(args) != 1002 {
+		t.Fatalf("Expected 1002 args including parent key, got %d", len(args))
+	}
+	if strings.Count(sql, "NOT IN") != 2 {
+		t.Fatalf("Expected Oracle IN list to be split into two groups, got %q", sql[:200])
+	}
+	if !strings.Contains(sql, ":1001") || !strings.Contains(sql, ":1002") {
+		t.Fatalf("Expected numbered Oracle placeholders through :1002, got suffix %q", sql[len(sql)-120:])
+	}
+}
+
+func TestBuildPositiveInChunksSQL(t *testing.T) {
+	values := make([]any, 1001)
+	for i := range values {
+		values[i] = i + 1
+	}
+	sql, args := buildPositiveInChunksSQL("role_id", "oracle", values, 1000)
+	if len(args) != 1001 {
+		t.Fatalf("Expected 1001 args, got %d", len(args))
+	}
+	if strings.Count(sql, " IN ") != 2 || !strings.Contains(sql, " OR ") {
+		t.Fatalf("Expected two ORed positive IN chunks, got %q", sql[:160])
 	}
 }

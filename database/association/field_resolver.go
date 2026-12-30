@@ -8,8 +8,14 @@ import (
 	"github.com/dracory/neat/support/structref"
 )
 
-// getFieldByTagOrName finds a field in a struct by db tag first, then by name.
-// It tries multiple variations: db tag, PascalCase, snake_case, and handles "Id" -> "ID" suffix.
+// GetFieldByTagOrName exposes association key resolution for relation loaders.
+func GetFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, error) {
+	return getFieldByTagOrName(val, fieldName)
+}
+
+// getFieldByTagOrName finds a field in a struct by explicit column tags first,
+// then by field-name fallbacks. Explicit mappings win regardless of struct field
+// order; ignored and inaccessible fields are never used as fallback keys.
 func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, error) {
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
@@ -18,44 +24,100 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 		return reflect.Value{}, nil
 	}
 
-	// Use the same column-name resolution as query scanning. This includes
-	// db/neat/gorm column tags and snake_case fallback names.
 	for i := 0; i < val.NumField(); i++ {
 		structField := val.Type().Field(i)
-		if structref.FieldColumnName(structField) == fieldName {
-			return val.Field(i), nil
+		column, ignored := associationFieldColumnTag(structField)
+		if ignored || column == "" {
+			continue
 		}
-	}
-
-	// Try PascalCase version
-	field := val.FieldByName(fieldName)
-	if field.IsValid() {
-		return field, nil
-	}
-
-	// Try snake_case to PascalCase conversion
-	pascalCase := str.Of(fieldName).Studly().String()
-	field = val.FieldByName(pascalCase)
-	if field.IsValid() {
-		return field, nil
-	}
-
-	// Try all-uppercase single-word initialisms (for example, uuid -> UUID)
-	if !strings.Contains(fieldName, "_") {
-		field = val.FieldByName(strings.ToUpper(fieldName))
-		if field.IsValid() {
+		field := val.Field(i)
+		if column == fieldName && field.CanInterface() {
 			return field, nil
 		}
 	}
 
-	// Try with uppercase ID suffix (e.g., "userid" -> "UserID")
+	// Compare fallback column names only after all explicit tags had a chance
+	// to match. This prevents a transient ID field from shadowing a later
+	// RecordID `db:"id"` mapping.
+	for i := 0; i < val.NumField(); i++ {
+		structField := val.Type().Field(i)
+		if _, ignored := associationFieldColumnTag(structField); ignored {
+			continue
+		}
+		field := val.Field(i)
+		if field.CanInterface() && structref.CamelToSnake(structField.Name) == fieldName {
+			return field, nil
+		}
+	}
+
+	if field := usableNamedField(val, fieldName); field.IsValid() {
+		return field, nil
+	}
+
+	pascalCase := str.Of(fieldName).Studly().String()
+	if field := usableNamedField(val, pascalCase); field.IsValid() {
+		return field, nil
+	}
+
+	if !strings.Contains(fieldName, "_") {
+		if field := usableNamedField(val, strings.ToUpper(fieldName)); field.IsValid() {
+			return field, nil
+		}
+	}
+
 	if strings.HasSuffix(pascalCase, "Id") {
-		pascalCase = strings.TrimSuffix(pascalCase, "Id") + "ID"
-		field = val.FieldByName(pascalCase)
-		if field.IsValid() {
+		if field := usableNamedField(val, strings.TrimSuffix(pascalCase, "Id")+"ID"); field.IsValid() {
 			return field, nil
 		}
 	}
 
 	return reflect.Value{}, nil
+}
+
+func usableNamedField(val reflect.Value, name string) reflect.Value {
+	structField, ok := val.Type().FieldByName(name)
+	if !ok {
+		return reflect.Value{}
+	}
+	if _, ignored := associationFieldColumnTag(structField); ignored {
+		return reflect.Value{}
+	}
+	field := val.FieldByIndex(structField.Index)
+	if !field.IsValid() || !field.CanInterface() {
+		return reflect.Value{}
+	}
+	return field
+}
+
+func associationFieldColumnTag(field reflect.StructField) (column string, ignored bool) {
+	for _, tag := range []string{"db", "neat", "gorm"} {
+		raw := field.Tag.Get(tag)
+		if raw == "" {
+			continue
+		}
+		if raw == "-" {
+			return "", true
+		}
+		part := strings.SplitN(raw, ";", 2)[0]
+		if strings.HasPrefix(part, "column:") {
+			return strings.TrimPrefix(part, "column:"), false
+		}
+		if tag == "db" || tag == "neat" {
+			return part, false
+		}
+	}
+
+	if raw := field.Tag.Get("json"); raw != "" {
+		if raw == "-" {
+			return "", true
+		}
+		name := strings.SplitN(raw, ",", 2)[0]
+		if name == "-" {
+			return "", true
+		}
+		if name != "" {
+			return name, false
+		}
+	}
+	return "", false
 }

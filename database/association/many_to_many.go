@@ -181,7 +181,11 @@ func (m *ManyToMany) Find(out any, conds ...any) error {
 	if relatedModel == nil {
 		return fmt.Errorf("could not infer related model type for many-to-many association %s", m.association)
 	}
-	query := m.Query().Model(relatedModel).WhereIn(m.relatedKey, relatedIDs)
+	if !isValidIdentifier(m.relatedKey) {
+		return fmt.Errorf("invalid related key identifier: %s", m.relatedKey)
+	}
+	query := m.Query().Model(relatedModel).Select("*")
+	query = m.whereRelatedKeyIn(query, relatedIDs)
 	if len(conds) > 0 {
 		if condition, ok := conds[0].(string); ok && len(conds) > 1 {
 			query = query.Where(groupOptionalManyToManyCondition(condition), conds[1:]...)
@@ -197,6 +201,39 @@ func (m *ManyToMany) Find(out any, conds ...any) error {
 	}
 
 	return query.Get(out)
+}
+
+func (m *ManyToMany) whereRelatedKeyIn(query orm.Query, relatedIDs []any) orm.Query {
+	if m.dialect() != "oracle" || len(relatedIDs) <= 1000 {
+		return query.WhereIn(m.relatedKey, relatedIDs)
+	}
+	sql, args := buildPositiveInChunksSQL(m.relatedKey, m.dialect(), relatedIDs, 1000)
+	return query.Where(sql, args...)
+}
+
+func buildPositiveInChunksSQL(column, dialect string, values []any, chunkSize int) (string, []any) {
+	if len(values) == 0 {
+		return "1 = 0", nil
+	}
+	quotedColumn := quoteAssociationIdentifier(column, dialect)
+	parts := make([]string, 0, (len(values)+chunkSize-1)/chunkSize)
+	args := make([]any, 0, len(values))
+	for start := 0; start < len(values); start += chunkSize {
+		end := start + chunkSize
+		if end > len(values) {
+			end = len(values)
+		}
+		placeholders := make([]string, end-start)
+		for i, value := range values[start:end] {
+			placeholders[i] = "?"
+			args = append(args, value)
+		}
+		parts = append(parts, fmt.Sprintf("%s IN (%s)", quotedColumn, strings.Join(placeholders, ", ")))
+	}
+	if len(parts) == 1 {
+		return parts[0], args
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
 // Attach attaches related models or IDs to the parent model through the pivot table.
@@ -266,15 +303,29 @@ func (m *ManyToMany) Detach(values ...any) error {
 	if err := m.validatePivotIdentifiers(); err != nil {
 		return err
 	}
-	placeholders := make([]string, len(relatedIDs))
+	chunkSize := len(relatedIDs)
+	if m.dialect() == "oracle" && chunkSize > 1000 {
+		chunkSize = 1000
+	}
 	args := make([]any, 0, len(relatedIDs)+1)
 	args = append(args, localKeyValue)
-	for i, id := range relatedIDs {
-		placeholders[i] = m.placeholder(i + 2)
-		args = append(args, id)
+	groups := make([]string, 0, (len(relatedIDs)+chunkSize-1)/chunkSize)
+	placeholderIndex := 2
+	for start := 0; start < len(relatedIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(relatedIDs) {
+			end = len(relatedIDs)
+		}
+		placeholders := make([]string, end-start)
+		for i, id := range relatedIDs[start:end] {
+			placeholders[i] = m.placeholder(placeholderIndex)
+			placeholderIndex++
+			args = append(args, id)
+		}
+		groups = append(groups, fmt.Sprintf("%s IN (%s)", m.relatedPivotKey, strings.Join(placeholders, ", ")))
 	}
-	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND %s IN (%s)",
-		m.pivotTable, m.foreignPivotKey, m.placeholder(1), m.relatedPivotKey, strings.Join(placeholders, ", "))
+	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND (%s)",
+		m.pivotTable, m.foreignPivotKey, m.placeholder(1), strings.Join(groups, " OR "))
 	_, err = m.Query().Exec(sql, args...)
 	if err != nil {
 		return fmt.Errorf("failed to detach many-to-many values: %w", err)
@@ -344,27 +395,111 @@ func (m *ManyToMany) lockParentRow(localKeyValue any) error {
 	if parent == nil {
 		return fmt.Errorf("could not infer parent model type for many-to-many association %s", m.association)
 	}
-
-	// SQL Server and SQLite do not support portable SELECT ... FOR UPDATE
-	// locking. A transaction-scoped no-op UPDATE still takes the database's
-	// normal write lock on the parent row (and SQLite serializes writers).
-	switch m.dialect() {
-	case "postgres", "mysql", "cockroachdb":
-		parentType := reflect.TypeOf(parent)
-		if parentType.Kind() != reflect.Pointer {
-			return fmt.Errorf("could not infer parent model type for many-to-many association %s", m.association)
-		}
-		sliceDestination := reflect.New(reflect.SliceOf(parentType.Elem()))
-		if err := m.Query().WithoutEvents().Model(parent).Where(m.localKey+" = ?", localKeyValue).LockForUpdate().Get(sliceDestination.Interface()); err != nil {
-			return fmt.Errorf("failed to lock parent row for many-to-many sync: %w", err)
-		}
-		return nil
+	parentTable := inferAssociationTableName(parent)
+	if parentTable == "" {
+		return fmt.Errorf("could not infer parent table for many-to-many association %s", m.association)
 	}
 
-	if _, err := m.Query().WithoutEvents().Model(parent).Where(m.localKey+" = ?", localKeyValue).Update(m.localKey, localKeyValue); err != nil {
+	switch m.dialect() {
+	case "postgres", "mysql", "cockroachdb", "oracle", "sqlserver":
+		return m.lockParentRowWithSelect(parentTable, localKeyValue)
+	default:
+		// SQLite does not support row locking, but a zero-row write still
+		// upgrades the transaction to a write transaction without modifying
+		// parent or pivot data. Other lightweight drivers treat it as a no-op.
+		return m.acquirePivotWriteLock()
+	}
+}
+
+func (m *ManyToMany) acquirePivotWriteLock() error {
+	if err := m.validatePivotIdentifiers(); err != nil {
+		return err
+	}
+	sql := fmt.Sprintf("DELETE FROM %s WHERE 1 = 0", m.pivotTable)
+	if _, err := m.Query().Exec(sql); err != nil {
+		return fmt.Errorf("failed to acquire pivot write lock for many-to-many sync: %w", err)
+	}
+	return nil
+}
+
+func (m *ManyToMany) lockParentRowWithSelect(parentTable string, localKeyValue any) error {
+	if !isValidIdentifier(m.localKey) {
+		return fmt.Errorf("invalid local key identifier: %s", m.localKey)
+	}
+	sql, err := buildParentLockSQL(parentTable, m.localKey, m.dialect(), m.placeholder(1))
+	if err != nil {
+		return err
+	}
+	var rows []map[string]any
+	if err := m.Query().Raw(sql, localKeyValue).Scan(&rows); err != nil {
 		return fmt.Errorf("failed to lock parent row for many-to-many sync: %w", err)
 	}
 	return nil
+}
+
+func buildParentLockSQL(parentTable, localKey, dialect, placeholder string) (string, error) {
+	tableSQL, err := quoteAssociationTableName(parentTable, dialect)
+	if err != nil {
+		return "", err
+	}
+	keySQL := quoteAssociationIdentifier(localKey, dialect)
+	fromTarget := tableSQL
+	lockClause := " FOR UPDATE"
+	if dialect == "sqlserver" {
+		fromTarget += " WITH (UPDLOCK, HOLDLOCK)"
+		lockClause = ""
+	}
+	return fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s%s", keySQL, fromTarget, keySQL, placeholder, lockClause), nil
+}
+
+func quoteAssociationTableName(table string, dialect string) (string, error) {
+	parts := strings.Split(table, ".")
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		if !isValidIdentifier(part) {
+			return "", fmt.Errorf("invalid parent table identifier: %s", table)
+		}
+		quoted[i] = quoteAssociationIdentifier(part, dialect)
+	}
+	return strings.Join(quoted, "."), nil
+}
+
+func quoteAssociationIdentifier(identifier string, dialect string) string {
+	switch dialect {
+	case "mysql":
+		return "`" + identifier + "`"
+	case "sqlserver":
+		return "[" + identifier + "]"
+	default:
+		return `"` + identifier + `"`
+	}
+}
+
+func inferAssociationTableName(model any) string {
+	if tabler, ok := model.(interface{ TableName() string }); ok {
+		return tabler.TableName()
+	}
+	t := reflect.TypeOf(model)
+	if t == nil {
+		return ""
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return ""
+	}
+	tableName := str.Of(t.Name()).Snake().String()
+	if !strings.HasSuffix(tableName, "s") {
+		tableName += "s"
+	}
+	return tableName
 }
 
 func (m *ManyToMany) zeroParentModel() any {
@@ -391,27 +526,45 @@ func (m *ManyToMany) detachExcept(localKeyValue any, desired []any) error {
 	if err := m.validatePivotIdentifiers(); err != nil {
 		return err
 	}
-	if len(desired) == 0 {
-		sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s", m.pivotTable, m.foreignPivotKey, m.placeholder(1))
-		if _, err := m.Query().Exec(sql, localKeyValue); err != nil {
+	sql, args := buildDetachExceptSQL(m.dialect(), m.pivotTable, m.foreignPivotKey, m.relatedPivotKey, localKeyValue, desired, m.placeholder)
+	if _, err := m.Query().Exec(sql, args...); err != nil {
+		if len(desired) == 0 {
 			return fmt.Errorf("failed to clear many-to-many association during sync: %w", err)
 		}
-		return nil
-	}
-
-	placeholders := make([]string, len(desired))
-	args := make([]any, 0, len(desired)+1)
-	args = append(args, localKeyValue)
-	for i, id := range desired {
-		placeholders[i] = m.placeholder(i + 2)
-		args = append(args, id)
-	}
-	sql := fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND %s NOT IN (%s)",
-		m.pivotTable, m.foreignPivotKey, m.placeholder(1), m.relatedPivotKey, strings.Join(placeholders, ", "))
-	if _, err := m.Query().Exec(sql, args...); err != nil {
 		return fmt.Errorf("failed to remove stale many-to-many rows during sync: %w", err)
 	}
 	return nil
+}
+
+func buildDetachExceptSQL(dialect, pivotTable, foreignPivotKey, relatedPivotKey string, localKeyValue any, desired []any, placeholder func(int) string) (string, []any) {
+	if len(desired) == 0 {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s = %s", pivotTable, foreignPivotKey, placeholder(1)), []any{localKeyValue}
+	}
+
+	chunkSize := len(desired)
+	if dialect == "oracle" && chunkSize > 1000 {
+		// Oracle allows at most 1,000 expressions in one IN list.
+		chunkSize = 1000
+	}
+	args := make([]any, 0, len(desired)+1)
+	args = append(args, localKeyValue)
+	groups := make([]string, 0, (len(desired)+chunkSize-1)/chunkSize)
+	placeholderIndex := 2
+	for start := 0; start < len(desired); start += chunkSize {
+		end := start + chunkSize
+		if end > len(desired) {
+			end = len(desired)
+		}
+		placeholders := make([]string, end-start)
+		for i, id := range desired[start:end] {
+			placeholders[i] = placeholder(placeholderIndex)
+			placeholderIndex++
+			args = append(args, id)
+		}
+		groups = append(groups, fmt.Sprintf("%s NOT IN (%s)", relatedPivotKey, strings.Join(placeholders, ", ")))
+	}
+	return fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND (%s)",
+		pivotTable, foreignPivotKey, placeholder(1), strings.Join(groups, " AND ")), args
 }
 
 // Replace is an alias for Sync.
@@ -640,7 +793,7 @@ func (m *ManyToMany) getRelatedKeyValue(value any) (any, error) {
 
 func groupOptionalManyToManyCondition(condition string) string {
 	if containsSQLBooleanOr(condition) {
-		return "(" + condition + ")"
+		return "( " + condition + ")"
 	}
 	return condition
 }

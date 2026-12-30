@@ -533,12 +533,12 @@ func TestManyToManySyncUsesDatabaseKeyEquality(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	statements := []string{
-		"CREATE TABLE accounts (code TEXT PRIMARY KEY)",
+		"CREATE TABLE accounts (code TEXT COLLATE NOCASE PRIMARY KEY)",
 		"CREATE TABLE roles (code TEXT PRIMARY KEY)",
-		"CREATE TABLE account_roles (account_code TEXT NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL, PRIMARY KEY (account_code, role_code))",
-		"INSERT INTO accounts (code) VALUES ('a1')",
+		"CREATE TABLE account_roles (account_code TEXT COLLATE NOCASE NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL, PRIMARY KEY (account_code, role_code))",
+		"INSERT INTO accounts (code) VALUES ('Acme')",
 		"INSERT INTO roles (code) VALUES ('Editor')",
-		"INSERT INTO account_roles (account_code, role_code) VALUES ('a1', 'Editor')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor')",
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -554,7 +554,7 @@ func TestManyToManySyncUsesDatabaseKeyEquality(t *testing.T) {
 		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:code;relatedKey:code"`
 	}
 
-	account := Account{Code: "a1"}
+	account := Account{Code: "acme"}
 	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
 	assoc := q.Model(&account).Association("Roles")
 	if err := assoc.Sync("editor"); err != nil {
@@ -563,9 +563,16 @@ func TestManyToManySyncUsesDatabaseKeyEquality(t *testing.T) {
 	if count := assoc.Count(); count != 1 {
 		t.Fatalf("Expected case-insensitive matching pivot row to be retained, got count %d", count)
 	}
+	var storedCode string
+	if err := db.QueryRow("SELECT code FROM accounts").Scan(&storedCode); err != nil {
+		t.Fatalf("Failed to read parent key: %v", err)
+	}
+	if storedCode != "Acme" {
+		t.Fatalf("Sync rewrote the parent key to %q", storedCode)
+	}
 }
 
-func TestManyToManySyncLocksParentBeforePivotChanges(t *testing.T) {
+func TestManyToManySyncAcquiresWriteLockBeforePivotChanges(t *testing.T) {
 	db := setupManyToManyTestDB(t)
 
 	type Role struct {
@@ -590,7 +597,137 @@ func TestManyToManySyncLocksParentBeforePivotChanges(t *testing.T) {
 		t.Fatalf("expected sync queries to be logged")
 	}
 	first := logs[0].Query
-	if !strings.Contains(strings.ToUpper(first), "UPDATE") || !strings.Contains(first, "users") {
-		t.Fatalf("expected sync to lock the parent with an update first, got %q", first)
+	if !strings.Contains(strings.ToUpper(first), "DELETE FROM USER_ROLES WHERE 1 = 0") {
+		t.Fatalf("expected sync to acquire a zero-row pivot write lock first, got %q", first)
+	}
+}
+
+func TestManyToManyFindWithComputedRelatedField(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+	if _, err := db.Exec("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1)"); err != nil {
+		t.Fatalf("Failed to insert pivot row: %v", err)
+	}
+
+	type Role struct {
+		ID          uint   `db:"id"`
+		Name        string `db:"name"`
+		MemberCount int
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	user := User{ID: 1}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	var roles []Role
+	if err := q.Model(&user).Association("Roles").Find(&roles); err != nil {
+		t.Fatalf("Find with computed related field failed: %v", err)
+	}
+	if len(roles) != 1 || roles[0].Name != "admin" {
+		t.Fatalf("Unexpected roles: %#v", roles)
+	}
+}
+
+func TestManyToManyExplicitKeyTagPrecedesIgnoredFallback(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	statements := []string{
+		"CREATE TABLE accounts (id TEXT PRIMARY KEY)",
+		"CREATE TABLE roles (id TEXT PRIMARY KEY)",
+		"CREATE TABLE account_roles (account_id TEXT NOT NULL, role_id TEXT NOT NULL, PRIMARY KEY (account_id, role_id))",
+		"INSERT INTO accounts (id) VALUES ('real')",
+		"INSERT INTO roles (id) VALUES ('r1')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		ID string `db:"id"`
+	}
+	type Account struct {
+		ID       string `db:"-"`
+		RecordID string `db:"id"`
+		Roles    []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_id;relatedPivotKey:role_id"`
+	}
+
+	account := Account{ID: "transient", RecordID: "real"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	if err := q.Model(&account).Association("Roles").Attach("r1"); err != nil {
+		t.Fatalf("Attach failed: %v", err)
+	}
+	var parentID string
+	if err := db.QueryRow("SELECT account_id FROM account_roles WHERE role_id = 'r1'").Scan(&parentID); err != nil {
+		t.Fatalf("Failed to read pivot row: %v", err)
+	}
+	if parentID != "real" {
+		t.Fatalf("explicit key tag lost to ignored fallback, wrote parent %q", parentID)
+	}
+
+	loaded := Account{ID: "transient", RecordID: "real"}
+	if err := q.Load(&loaded, "Roles"); err != nil {
+		t.Fatalf("Load with explicit key tag failed: %v", err)
+	}
+	if len(loaded.Roles) != 1 || loaded.Roles[0].ID != "r1" {
+		t.Fatalf("relation load used the wrong parent key, got %#v", loaded.Roles)
+	}
+}
+
+func TestManyToManyOrConstraintsQuoteReservedColumns(t *testing.T) {
+	db := setupManyToManyTestDB(t)
+	if _, err := db.Exec(`ALTER TABLE roles ADD COLUMN "order" INTEGER`); err != nil {
+		t.Fatalf("Failed to add reserved column: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE roles SET "order" = id`); err != nil {
+		t.Fatalf("Failed to populate reserved column: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1), (1, 2)"); err != nil {
+		t.Fatalf("Failed to insert pivot rows: %v", err)
+	}
+
+	type Role struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Order int    `db:"order"`
+	}
+	type User struct {
+		ID    uint   `db:"id"`
+		Name  string `db:"name"`
+		Roles []Role `db:"-" neat:"many_to_many:user_roles"`
+	}
+
+	user := User{ID: 1, Name: "John"}
+	q := NewQuery(context.Background(), db, dbdriver.NewSQLite(), "", nil, nil)
+	if err := q.Load(&user, "Roles", func(relation orm.Query) orm.Query {
+		return relation.Where("order = ?", 2).OrWhere("order = ?", 3)
+	}); err != nil {
+		t.Fatalf("Load with reserved-column OR constraint failed: %v", err)
+	}
+	if len(user.Roles) != 1 || user.Roles[0].Name != "editor" {
+		t.Fatalf("reserved-column OR constraint escaped pivot scope, got %#v", user.Roles)
+	}
+}
+
+func TestManyToManyMembershipClausesChunkOracleInLists(t *testing.T) {
+	q := &Query{driver: dbdriver.NewOracle()}
+	values := make([]any, 1001)
+	for i := range values {
+		values[i] = i + 1
+	}
+	clauses := manyToManyMembershipClauses(q, "role_id", values)
+	if len(clauses) != 2 {
+		t.Fatalf("Expected two membership clauses, got %d", len(clauses))
+	}
+	if clauses[0]._type != "and" || clauses[1]._type != "or" || !strings.HasPrefix(clauses[0].query, "( ") || !strings.HasSuffix(clauses[1].query, ")") {
+		t.Fatalf("Unexpected membership clause shape: %#v", clauses)
 	}
 }
