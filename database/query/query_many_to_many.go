@@ -54,7 +54,7 @@ func (q *Query) manyToManyConfigForRelation(v reflect.Value, relation string, re
 
 // relationKeyValue reads a key from a struct using the same explicit-tag-first
 // resolution as association writes.
-func relationKeyValue(v reflect.Value, key string) (any, error) {
+func relationKeyValue(v reflect.Value, key string, dialect string) (any, error) {
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
 	}
@@ -62,7 +62,7 @@ func relationKeyValue(v reflect.Value, key string) (any, error) {
 		return nil, fmt.Errorf("key model is not a struct")
 	}
 
-	field, _ := association.GetFieldByTagOrName(v, key)
+	field, _ := association.GetFieldByTagOrNameForDialect(v, key, dialect)
 	if !field.IsValid() {
 		return nil, fmt.Errorf("key field %s not found", key)
 	}
@@ -153,7 +153,11 @@ func (q *Query) loadManyToManyRelation(v reflect.Value, field reflect.Value, rel
 		return fmt.Errorf("database connection is nil")
 	}
 
-	parentID, err := relationKeyValue(v, cfg.LocalKey)
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	parentID, err := relationKeyValue(v, cfg.LocalKey, dialect)
 	if err != nil {
 		return fmt.Errorf("failed to get local key for many-to-many relation %s: %w", relation, err)
 	}

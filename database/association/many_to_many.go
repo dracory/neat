@@ -810,14 +810,14 @@ func (m *ManyToMany) zeroRelatedModel() any {
 }
 
 func (m *ManyToMany) getLocalKeyValue() (any, error) {
-	return keyValueFromModel(m.model, m.localKey, "local")
+	return keyValueFromModel(m.model, m.localKey, "local", m.dialect())
 }
 
 func (m *ManyToMany) getRelatedKeyValue(value any) (any, error) {
 	if isScalarKey(value) {
 		return normalizeKeyValue(value), nil
 	}
-	keyValue, err := keyValueFromModel(value, m.relatedKey, "related")
+	keyValue, err := keyValueFromModel(value, m.relatedKey, "related", m.dialect())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get related key value: %w", err)
 	}
@@ -914,7 +914,7 @@ func isSQLWordByte(c byte) bool {
 	return c == '_' || c == '$' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-func keyValueFromModel(model any, key string, label string) (any, error) {
+func keyValueFromModel(model any, key string, label string, dialect string) (any, error) {
 	v := reflect.ValueOf(model)
 	if !v.IsValid() {
 		return nil, fmt.Errorf("%s key model is nil", label)
@@ -928,7 +928,7 @@ func keyValueFromModel(model any, key string, label string) (any, error) {
 	if v.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("%s key model is not a struct", label)
 	}
-	field, _ := getFieldByTagOrName(v, key)
+	field, _ := getFieldByTagOrNameForDialect(v, key, dialect)
 	if !field.IsValid() {
 		return nil, fmt.Errorf("%s key field %s not found", label, key)
 	}
@@ -1169,7 +1169,7 @@ func (m *ManyToMany) sqlKeyType(model any, key string, dialect string) (string, 
 	if v.Kind() != reflect.Struct {
 		return "", fmt.Errorf("key model is not a struct")
 	}
-	field, _ := getFieldByTagOrName(v, key)
+	field, _ := getFieldByTagOrNameForDialect(v, key, dialect)
 	if !field.IsValid() {
 		return "", fmt.Errorf("key field %s not found for pivot table creation", key)
 	}

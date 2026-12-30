@@ -13,10 +13,19 @@ func GetFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 	return getFieldByTagOrName(val, fieldName)
 }
 
+// GetFieldByTagOrNameForDialect exposes dialect-aware association key resolution.
+func GetFieldByTagOrNameForDialect(val reflect.Value, fieldName string, dialect string) (reflect.Value, error) {
+	return getFieldByTagOrNameForDialect(val, fieldName, dialect)
+}
+
 // getFieldByTagOrName finds a field in a struct by explicit column tags first,
 // then by field-name fallbacks. Explicit mappings win regardless of struct field
 // order; ignored and inaccessible fields are never used as fallback keys.
 func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, error) {
+	return getFieldByTagOrNameForDialect(val, fieldName, "")
+}
+
+func getFieldByTagOrNameForDialect(val reflect.Value, fieldName string, dialect string) (reflect.Value, error) {
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
 	}
@@ -24,30 +33,29 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 		return reflect.Value{}, nil
 	}
 
-	for i := 0; i < val.NumField(); i++ {
-		structField := val.Type().Field(i)
-		column, explicit, ignored := structref.FieldColumnMapping(structField)
+	fields := collectAssociationFields(val, 0)
+	normalizedFieldName := normalizeAssociationKeyName(fieldName, dialect)
+	for _, candidate := range fields {
+		column, explicit, ignored := structref.FieldColumnMapping(candidate.structField)
 		if ignored || !explicit || column == "" {
 			continue
 		}
-		field := val.Field(i)
-		if column == fieldName && field.CanInterface() {
-			return field, nil
+		if normalizeAssociationKeyName(column, dialect) == normalizedFieldName && candidate.value.CanInterface() {
+			return candidate.value, nil
 		}
 	}
 
 	// Compare fallback column names only after all explicit tags had a chance
 	// to match. This prevents a transient ID field from shadowing a later
 	// RecordID `db:"id"` mapping.
-	for i := 0; i < val.NumField(); i++ {
-		structField := val.Type().Field(i)
-		_, explicit, ignored := structref.FieldColumnMapping(structField)
+	for _, candidate := range fields {
+		_, explicit, ignored := structref.FieldColumnMapping(candidate.structField)
 		if ignored || explicit {
 			continue
 		}
-		field := val.Field(i)
-		if field.CanInterface() && structref.CamelToSnake(structField.Name) == fieldName {
-			return field, nil
+		column := structref.CamelToSnake(candidate.structField.Name)
+		if candidate.value.CanInterface() && normalizeAssociationKeyName(column, dialect) == normalizedFieldName {
+			return candidate.value, nil
 		}
 	}
 
@@ -73,6 +81,44 @@ func getFieldByTagOrName(val reflect.Value, fieldName string) (reflect.Value, er
 	}
 
 	return reflect.Value{}, nil
+}
+
+type associationFieldCandidate struct {
+	value       reflect.Value
+	structField reflect.StructField
+}
+
+func collectAssociationFields(val reflect.Value, depth int) []associationFieldCandidate {
+	if depth > 8 || val.Kind() != reflect.Struct {
+		return nil
+	}
+	var fields []associationFieldCandidate
+	for i := 0; i < val.NumField(); i++ {
+		structField := val.Type().Field(i)
+		field := val.Field(i)
+		if structField.Anonymous {
+			embedded := field
+			if embedded.Kind() == reflect.Pointer {
+				if embedded.IsNil() {
+					continue
+				}
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				fields = append(fields, collectAssociationFields(embedded, depth+1)...)
+				continue
+			}
+		}
+		fields = append(fields, associationFieldCandidate{value: field, structField: structField})
+	}
+	return fields
+}
+
+func normalizeAssociationKeyName(name string, dialect string) string {
+	if dialect == "oracle" {
+		return strings.ToUpper(name)
+	}
+	return name
 }
 
 func usableNamedField(val reflect.Value, name string, allowExplicit bool) reflect.Value {

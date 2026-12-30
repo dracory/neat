@@ -196,3 +196,14 @@ func TestAssociationKeyResolverIgnoresRenamedAndJSONHiddenFallbacks(t *testing.T
 		t.Fatalf("json-hidden key did not resolve by database field name; valid=%v value=%v", field.IsValid(), field)
 	}
 }
+
+func TestAssociationKeyResolverNormalizesOracleIdentifiers(t *testing.T) {
+	type oracleKeyModel struct {
+		ID uint `db:"ID"`
+	}
+	model := oracleKeyModel{ID: 12}
+	field, _ := getFieldByTagOrNameForDialect(reflect.ValueOf(&model).Elem(), "id", "oracle")
+	if !field.IsValid() || field.Uint() != 12 {
+		t.Fatalf("Oracle uppercase key tag did not resolve default lowercase key; valid=%v value=%v", field.IsValid(), field)
+	}
+}
