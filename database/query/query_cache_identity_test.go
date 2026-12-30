@@ -10,6 +10,7 @@ import (
 	contractsdb "github.com/dracory/neat/contracts/database"
 	"github.com/dracory/neat/database/cache"
 	neatdb "github.com/dracory/neat/database/db"
+	_ "github.com/lib/pq"
 )
 
 func TestCacheIdentitySeparatesLookupFromInvalidation(t *testing.T) {
@@ -434,5 +435,27 @@ func TestSharedMemoryNamespaceScopesDatabaseName(t *testing.T) {
 	}
 	if first == different || first == slashDistinct {
 		t.Fatal("distinct shared-memory URIs share a scoped namespace")
+	}
+}
+
+func TestQueryConnectionRetainsConfiguredNamespaceForOpaqueDSN(t *testing.T) {
+	dsn := "host=localhost dbname=app user=app sslmode=disable"
+	cfg := &neatdb.DBConfig{
+		Connections: map[string]neatdb.ConnectionConfig{
+			"main": {Driver: contractsdb.DriverPostgres, Dsn: dsn},
+		},
+	}
+	root := NewQuery(context.Background(), nil, nil, "main", cfg, nil)
+	root.UseConfiguredCacheNamespace("app")
+
+	connected, ok := root.Connection("main").(*Query)
+	if !ok {
+		t.Fatal("query-level connection did not return a query")
+	}
+	if sqlDB, err := connected.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if connected.CacheNamespaceOverride() != "app" {
+		t.Fatalf("opaque named connection lost configured namespace %q", connected.CacheNamespaceOverride())
 	}
 }

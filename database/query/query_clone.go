@@ -155,7 +155,10 @@ func (q *Query) Connection(name string) orm.Query {
 	if q.cacheConfiguredNamespace != "" {
 		connectionQuery.UseConfiguredCacheNamespace(q.cacheConfiguredNamespace)
 	}
-	connectionQuery.UseStableCacheNamespace(connCfg, dsn)
+	stableCacheNamespace := connectionQuery.UseStableCacheNamespace(connCfg, dsn)
+	if q.cacheConfiguredNamespace != "" && !stableCacheNamespace && !connectionQuery.UsesMemoryCacheStorage() && connectionQuery.CacheNamespaceOverride() == "" {
+		connectionQuery.UseCacheNamespace(q.cacheConfiguredNamespace)
+	}
 	if len(connCfg.Read) > 0 || len(connCfg.Write) > 0 {
 		connectionQuery.DisableQueryCache()
 	}

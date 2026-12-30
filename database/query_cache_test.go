@@ -136,6 +136,62 @@ func TestQueryCacheSharedMemoryExplicitNamespaceSharesInvalidation(t *testing.T)
 	}
 }
 
+func TestQueryCacheSharedMemorySQLDBHandleSharesInvalidation(t *testing.T) {
+	backend := cache.NewMemory()
+	dsn := "file:neat-wrapped-shared-memory-test?mode=memory&cache=shared"
+	cfg := neatdb.DBConfig{
+		Default: "default",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"default": {Driver: "sqlite", Dsn: dsn},
+		},
+	}
+	configured, err := New(cfg, WithQueryCache(backend, time.Minute), WithQueryCacheNamespace("wrapped-shared-memory"), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = configured.Close() })
+
+	sqlDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open failed: %v", err)
+	}
+	wrapped, err := NewFromSQLDB(sqlDB,
+		WithDriver("sqlite"),
+		WithQueryCache(backend, time.Minute),
+		WithQueryCacheNamespace("wrapped-shared-memory"),
+		WithQueryCacheDSN(dsn),
+		SkipPing(),
+	)
+	if err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("NewFromSQLDB failed: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if _, err := configured.Query().Exec("CREATE TABLE cache_wrapped_memory_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+	if _, err := configured.Query().Exec("INSERT INTO cache_wrapped_memory_test VALUES (1, 'before')"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	var cached map[string]any
+	if err := configured.Query().Table("cache_wrapped_memory_test").Cache(time.Minute).First(&cached); err != nil {
+		t.Fatalf("cached read failed: %v", err)
+	}
+	if _, err := wrapped.Query().Table("cache_wrapped_memory_test").Where("id = ?", 1).Update(map[string]any{"name": "after"}); err != nil {
+		t.Fatalf("wrapped update failed: %v", err)
+	}
+
+	var refreshed map[string]any
+	if err := configured.Query().Table("cache_wrapped_memory_test").Cache(time.Minute).First(&refreshed); err != nil {
+		t.Fatalf("refreshed read failed: %v", err)
+	}
+	if refreshed["name"] != "after" {
+		t.Fatalf("wrapped shared-memory handle did not invalidate cached row: %v", refreshed["name"])
+	}
+}
+
 func TestQueryCacheQueryLevelConnectionUsesConfiguredNamespace(t *testing.T) {
 	backend := cache.NewMemory()
 	cfg := neatdb.DBConfig{

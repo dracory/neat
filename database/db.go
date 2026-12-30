@@ -47,6 +47,7 @@ type options struct {
 	cacheBackend    querycache.Backend
 	cacheDefaultTTL time.Duration
 	cacheNamespace  string
+	cacheDSN        string
 }
 
 // WithContext sets the context for the database.
@@ -110,6 +111,16 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) Option
 func WithQueryCacheNamespace(namespace string) Option {
 	return func(o *options) {
 		o.cacheNamespace = namespace
+	}
+}
+
+// WithQueryCacheDSN supplies the DSN used to open a wrapped *sql.DB handle.
+// Neat uses it only to derive the query-cache database identity; it does not
+// open a new connection. It is meaningful for NewFromSQLDB, where the original
+// connection string cannot be inspected from the handle.
+func WithQueryCacheDSN(dsn string) Option {
+	return func(o *options) {
+		o.cacheDSN = dsn
 	}
 }
 
@@ -295,7 +306,7 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 	cfg := db.DBConfig{
 		Default: connName,
 		Connections: map[string]db.ConnectionConfig{
-			connName: {Driver: o.driver, Database: databaseName},
+			connName: {Driver: o.driver, Database: databaseName, Dsn: o.cacheDSN},
 		},
 		Debug: o.debug,
 	}
