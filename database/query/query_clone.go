@@ -85,6 +85,10 @@ func (q *Query) Clone() orm.Query {
 	clone.withCountQueries = append([]countQuery{}, q.withCountQueries...)
 	clone.withExistsQueries = append([]existsQuery{}, q.withExistsQueries...)
 	clone.buildError = q.buildError
+	clone.cacheEnabled = q.cacheEnabled
+	clone.cacheKey = q.cacheKey
+	clone.cacheTTL = q.cacheTTL
+	clone.cacheTags = append([]string{}, q.cacheTags...)
 
 	// Per-query population cache
 	if q.populatedTables != nil {
@@ -125,6 +129,11 @@ func (q *Query) Connection(name string) orm.Query {
 	if name == "" || q.dbConfig == nil {
 		return q
 	}
+	if name == q.connection {
+		fresh := q.Clone().(*Query)
+		fresh.resetStatement()
+		return fresh
+	}
 	connCfg, ok := q.dbConfig.Connections[name]
 	if !ok {
 		return q
@@ -144,7 +153,21 @@ func (q *Query) Connection(name string) orm.Query {
 		}
 		return q
 	}
-	return NewQuery(q.ctx, sqlDB, drv, name, q.dbConfig, q.log)
+	connectionQuery := NewQuery(q.ctx, sqlDB, drv, name, q.dbConfig, q.log)
+	connectionQuery.cacheBackend = q.cacheBackend
+	connectionQuery.cacheDefaultTTL = q.cacheDefaultTTL
+	connectionQuery.cacheWrites = q.cacheWrites
+	if q.cacheConfiguredNamespace != "" {
+		connectionQuery.UseConfiguredCacheNamespace(q.cacheConfiguredNamespace)
+	}
+	stableCacheNamespace := connectionQuery.UseStableCacheNamespace(connCfg, dsn)
+	if q.cacheConfiguredNamespace != "" && !stableCacheNamespace && !connectionQuery.UsesMemoryCacheStorage() && connectionQuery.CacheNamespaceOverride() == "" {
+		connectionQuery.UseCacheNamespace(q.cacheConfiguredNamespace)
+	}
+	if len(connCfg.Read) > 0 || len(connCfg.Write) > 0 {
+		connectionQuery.DisableQueryCache()
+	}
+	return connectionQuery
 }
 
 // newDriverForDialect returns a Driver for the given dialect name.

@@ -242,6 +242,7 @@ func (q *Query) RestoreSoftDeleted(model ...any) (*orm.Result, error) {
 		return nil, q.failQuery(sql, args, start, fmt.Errorf("failed to execute RESTORE query: %w", err))
 	}
 	q.logQuery(sql, args, start)
+	q.recordCacheWrite()
 
 	// Fire Restored event if not disabled
 	if !q.withoutEvents && len(model) > 0 {
@@ -321,6 +322,7 @@ func (q *Query) ForceDelete(value ...any) (*orm.Result, error) {
 		return nil, clone.failQuery(sql, args, start, fmt.Errorf("failed to execute FORCE DELETE query: %w", err))
 	}
 	clone.logQuery(sql, args, start)
+	clone.recordCacheWrite()
 
 	// Fire ForceDeleted event if not disabled
 	if !clone.withoutEvents && clone.model != nil {

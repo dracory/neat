@@ -155,6 +155,7 @@ func (q *Query) InsertGetId(values any) (uint, error) {
 	}
 
 	q.logQuery(insertSQL, args, start)
+	q.recordCacheWrite()
 
 	// Write the ID back to the struct if it's a pointer-to-struct
 	setModelPrimaryKey(values, lastID)

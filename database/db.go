@@ -15,6 +15,7 @@ import (
 	"github.com/dracory/neat/contracts/database/orm"
 	contractsseeder "github.com/dracory/neat/contracts/database/seeder"
 	"github.com/dracory/neat/contracts/log"
+	querycache "github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/db"
 	databaseorm "github.com/dracory/neat/database/orm"
 	"github.com/dracory/neat/database/schema"
@@ -36,13 +37,17 @@ type Database struct {
 type Option func(*options)
 
 type options struct {
-	ctx      context.Context
-	logger   log.Log
-	eventBus *databaseorm.EventBus
-	pool     *db.PoolConfig
-	skipPing bool
-	debug    bool
-	driver   contractsdb.Driver
+	ctx             context.Context
+	logger          log.Log
+	eventBus        *databaseorm.EventBus
+	pool            *db.PoolConfig
+	skipPing        bool
+	debug           bool
+	driver          contractsdb.Driver
+	cacheBackend    querycache.Backend
+	cacheDefaultTTL time.Duration
+	cacheNamespace  string
+	cacheDSN        string
 }
 
 // WithContext sets the context for the database.
@@ -84,6 +89,38 @@ func SkipPing() Option {
 func WithDebug() Option {
 	return func(o *options) {
 		o.debug = true
+	}
+}
+
+// WithQueryCache configures the backend used by Query.Cache. The default TTL
+// is used by Cache() when no explicit TTL is supplied; zero means no expiry.
+func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) Option {
+	return func(o *options) {
+		o.cacheBackend = backend
+		o.cacheDefaultTTL = defaultTTL
+	}
+}
+
+// WithQueryCacheNamespace sets the logical database namespace used in cache
+// keys when physical identity cannot be inferred. Use the same namespace for
+// application instances sharing one physical database and backend; use distinct
+// namespaces for distinct databases. This is especially important for
+// NewFromSQLDB, where the physical database identity cannot be inferred from
+// the handle, and for shared in-memory SQLite databases whose lifetime is
+// managed outside Neat.
+func WithQueryCacheNamespace(namespace string) Option {
+	return func(o *options) {
+		o.cacheNamespace = namespace
+	}
+}
+
+// WithQueryCacheDSN supplies the DSN used to open a wrapped *sql.DB handle.
+// Neat uses it only to derive the query-cache database identity; it does not
+// open a new connection. It is meaningful for NewFromSQLDB, where the original
+// connection string cannot be inspected from the handle.
+func WithQueryCacheDSN(dsn string) Option {
+	return func(o *options) {
+		o.cacheDSN = dsn
 	}
 }
 
@@ -157,7 +194,7 @@ func New(cfg db.DBConfig, opts ...Option) (*Database, error) {
 	// Initialize ORM
 	ormInstance, err := databaseorm.BuildOrm(database.ctx, database.config, database.config.Default, database.logger, func() {
 		// Refresh function - for now a no-op
-	}, databaseorm.WithSkipPing(o.skipPing))
+	}, databaseorm.WithSkipPing(o.skipPing), databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ORM: %w", err)
 	}
@@ -285,7 +322,7 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 		seeder:   databaseseeder.NewRunner(),
 	}
 
-	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {})
+	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {}, databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace), databaseorm.WithQueryCacheDSN(o.cacheDSN))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ORM from *sql.DB: %w", err)
 	}

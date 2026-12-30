@@ -109,6 +109,7 @@ func (q *Query) Delete(value ...any) (*orm.Result, error) {
 		return nil, query.failQuery(deleteSQL, args, start, fmt.Errorf("failed to execute DELETE query: %w", err))
 	}
 	query.logQuery(deleteSQL, args, start)
+	query.recordCacheWrite()
 
 	// Fire Deleted event if not disabled
 	if !query.withoutEvents && query.model != nil {

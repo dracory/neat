@@ -7,6 +7,7 @@ import (
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/contracts/log"
+	"github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/db"
 	"github.com/dracory/neat/database/driver"
 	"github.com/dracory/neat/database/observer"
@@ -26,20 +27,24 @@ func NewQuery(ctx context.Context, db *sql.DB, drv driver.Driver, connection str
 	}
 
 	return &Query{
-		ctx:             ctx,
-		db:              db,
-		readDB:          nil,
-		writeDB:         nil,
-		driver:          drv,
-		connection:      connection,
-		dbConfig:        dbConfig,
-		log:             log,
-		enableLog:       false,
-		queryLog:        &[]orm.QueryLog{},
-		modelToObserver: make([]orm.ModelToObserver, 0),
-		withoutEvents:   false,
-		dispatcher:      observer.NewDispatcher(log),
-		debugState:      debugState,
+		ctx:                 ctx,
+		db:                  db,
+		readDB:              nil,
+		writeDB:             nil,
+		driver:              drv,
+		connection:          connection,
+		dbConfig:            dbConfig,
+		log:                 log,
+		enableLog:           false,
+		queryLog:            &[]orm.QueryLog{},
+		modelToObserver:     make([]orm.ModelToObserver, 0),
+		withoutEvents:       false,
+		dispatcher:          observer.NewDispatcher(log),
+		debugState:          debugState,
+		cacheBackend:        cache.NewMemory(),
+		cacheDefaultTTL:     defaultQueryCacheTTL,
+		cacheWrites:         newCacheWriteTracker(),
+		cacheNamespaceValue: newCacheInstanceNamespace(),
 	}
 }
 
@@ -122,6 +127,16 @@ func (q *Query) newQuery() *Query {
 	newQ.queryLog = q.queryLog
 	newQ.withRelations = nil
 	newQ.relationConstraints = nil
+	newQ.cacheBackend = q.cacheBackend
+	newQ.cacheDefaultTTL = q.cacheDefaultTTL
+	newQ.cacheWrites = q.cacheWrites
+	newQ.cacheNamespaceValue = q.cacheNamespaceValue
+	newQ.cacheLookupIdentity = q.cacheLookupIdentity
+	newQ.cacheNamespaceOverride = q.cacheNamespaceOverride
+	newQ.cacheConfiguredNamespace = q.cacheConfiguredNamespace
+	newQ.cacheDisabled = q.cacheDisabled
+	newQ.cacheSharedMemory = q.cacheSharedMemory
+	newQ.cacheMemoryStorage = q.cacheMemoryStorage
 	// Note: buildError is intentionally NOT copied to newQuery()
 	// newQuery() creates a fresh query without inheriting build errors
 	// Use Clone() to preserve buildError across query copies

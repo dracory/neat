@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/contracts/log"
+	"github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/db"
 	"github.com/dracory/neat/database/driver"
 	"github.com/dracory/neat/database/observer"
@@ -106,6 +108,25 @@ type Query struct {
 
 	// Per-query population cache (maps table name to populated status)
 	populatedTables map[string]bool
+
+	// Query result cache state
+	cacheBackend             cache.Backend
+	cacheDefaultTTL          time.Duration
+	cacheEnabled             bool
+	cacheKey                 string
+	cacheTTL                 time.Duration
+	cacheTags                []string
+	cacheWrites              *cacheWriteTracker
+	cacheNamespaceValue      string
+	cacheLookupIdentity      string
+	cacheNamespaceOverride   string
+	cacheConfiguredNamespace string
+	cacheDisabled            bool
+	cacheSharedMemory        bool
+	cacheMemoryStorage       bool
+	cacheReplaySafe          bool
+	cacheGenerations         map[string]uint64
+	cacheGenerationCapture   bool
 }
 
 // countQuery represents a count subquery for eager loading.
