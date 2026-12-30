@@ -281,3 +281,19 @@ func TestRedisOverwriteRetiresOldTags(t *testing.T) {
 		t.Fatal("new tag did not invalidate value")
 	}
 }
+
+func TestRedisInvalidateTagContainingNewline(t *testing.T) {
+	_, backend := setupRedisCacheTest(t)
+	ctx := context.Background()
+	tag := "group\nwith newline"
+
+	if err := backend.Set(ctx, "key", []byte("value"), 0, []string{tag}); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	if err := backend.InvalidateTags(ctx, tag); err != nil {
+		t.Fatalf("InvalidateTags failed: %v", err)
+	}
+	if _, found, _ := backend.Get(ctx, "key"); found {
+		t.Fatal("newline tag did not invalidate value")
+	}
+}

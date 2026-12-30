@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -22,7 +23,8 @@ const (
 
 // redisSetScript validates dependency generations and atomically replaces an
 // entry and its tag memberships. The payload and current tag identity live in
-// one Redis hash so eviction cannot remove one without the other. Tag indexes
+// one Redis hash so eviction cannot remove one without the other. The tag
+// identity is JSON-encoded because application tags are arbitrary strings. Tag indexes
 // are sorted sets whose positive scores are expiry times in milliseconds; -1
 // means no expiry.
 var redisSetScript = redis.NewScript(`
@@ -35,14 +37,14 @@ local generation_count = tonumber(ARGV[4])
 local tag_blob = ARGV[5]
 
 local function split_tags(blob)
-	local result = {}
 	if blob == false or blob == nil or blob == '' then
+		return {}
+	end
+	local ok, result = pcall(cjson.decode, blob)
+	if ok and type(result) == 'table' then
 		return result
 	end
-	for tag in string.gmatch(blob, '([^\n]+)') do
-		table.insert(result, tag)
-	end
-	return result
+	return {}
 end
 
 local function unregister_if_empty(tag_key)
@@ -92,14 +94,14 @@ local registry_key = KEYS[2]
 local global_generation_key = KEYS[3]
 
 local function split_tags(blob)
-	local result = {}
 	if blob == false or blob == nil or blob == '' then
+		return {}
+	end
+	local ok, result = pcall(cjson.decode, blob)
+	if ok and type(result) == 'table' then
 		return result
 	end
-	for tag in string.gmatch(blob, '([^\n]+)') do
-		table.insert(result, tag)
-	end
-	return result
+	return {}
 end
 
 redis.call('INCR', global_generation_key)
@@ -120,14 +122,14 @@ local global_generation_key = KEYS[3]
 local registry_key = KEYS[4]
 
 local function split_tags(blob)
-	local result = {}
 	if blob == false or blob == nil or blob == '' then
+		return {}
+	end
+	local ok, result = pcall(cjson.decode, blob)
+	if ok and type(result) == 'table' then
 		return result
 	end
-	for tag in string.gmatch(blob, '([^\n]+)') do
-		table.insert(result, tag)
-	end
-	return result
+	return {}
 end
 
 local function unregister_if_empty(index_key)
@@ -241,7 +243,11 @@ func (r *Redis) set(ctx context.Context, key string, value []byte, ttl time.Dura
 	if ttl > 0 {
 		ttlMS = int64((ttl + time.Millisecond - 1) / time.Millisecond)
 	}
-	args := []any{value, ttlMS, len(tagKeys), len(generationTags), strings.Join(tagKeys, "\n")}
+	tagBlob, err := json.Marshal(tagKeys)
+	if err != nil {
+		return false, err
+	}
+	args := []any{value, ttlMS, len(tagKeys), len(generationTags), string(tagBlob)}
 	for _, tag := range generationTags {
 		args = append(args, strconv.FormatUint(expected[tag], 10))
 	}
@@ -329,12 +335,9 @@ func (r *Redis) maybePruneExpiredTags(ctx context.Context) {
 		return
 	}
 	now := strconv.FormatInt(serverTime.UnixMilli(), 10)
-	if err := redisPruneTagScript.Load(ctx, r.client).Err(); err != nil {
-		return
-	}
 	pipe := r.client.Pipeline()
 	for _, tagKey := range tagKeys {
-		redisPruneTagScript.Run(ctx, pipe, []string{tagKey, r.registryKey()}, now)
+		redisPruneTagScript.Eval(ctx, pipe, []string{tagKey, r.registryKey()}, now)
 	}
 	_, _ = pipe.Exec(ctx)
 }

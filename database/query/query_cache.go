@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -90,8 +91,9 @@ func (t *cacheWriteTracker) clear(tx *sql.Tx) {
 // Cache enables result caching for the next terminal read operation.
 //
 // Supported forms are Cache(), Cache(ttl), Cache(key), and Cache(key, ttl).
-// Generated keys include the SQL, arguments, destination type, connection, and
-// database name. Custom keys are namespaced to the current connection.
+// Generated keys include the SQL, arguments, destination type, lookup namespace,
+// and physical database identity. Custom keys share the physical invalidation
+// namespace so CacheInvalidate can remove them across credential rotations.
 func (q *Query) Cache(args ...any) orm.Query {
 	q.cacheEnabled = true
 	q.cacheKey = ""
@@ -229,6 +231,31 @@ func newCacheInstanceNamespace() string {
 	return fmt.Sprintf("instance:%d", time.Now().UnixNano())
 }
 
+func sqliteCacheStoragePath(path string) string {
+	path = strings.TrimSpace(path)
+	if strings.HasPrefix(path, "sqlite://") {
+		path = strings.TrimPrefix(path, "sqlite://")
+	} else if strings.HasPrefix(path, "file://") {
+		if parsed, err := url.Parse(path); err == nil {
+			path = parsed.Path
+		} else {
+			path = strings.TrimPrefix(path, "file://")
+		}
+	} else if strings.HasPrefix(path, "file:") {
+		path = strings.TrimPrefix(path, "file:")
+	}
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		return absolute
+	}
+	return filepath.Clean(path)
+}
+
 func splitCachePathIdentity(identity string) (path string, options string) {
 	parts := strings.SplitN(identity, "?", 2)
 	if len(parts) == 2 {
@@ -358,7 +385,7 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 		if path == "" || strings.Contains(path, ":memory:") || strings.Contains(identity, "mode=memory") {
 			return "", ""
 		}
-		return string(conn.Driver) + "\x00" + path, options
+		return string(conn.Driver) + "\x00" + sqliteCacheStoragePath(path), options
 	case contractsdb.DriverTurso:
 		identity := conn.Dsn
 		if identity == "" {
@@ -379,14 +406,23 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 		if identity.Host == "" || identity.Database == "" {
 			return "", ""
 		}
+		hostIdentity := strings.ToLower(identity.Host)
+		if strings.HasPrefix(identity.Host, "/") || strings.HasPrefix(identity.Host, "unix:") {
+			hostIdentity = identity.Host
+		}
 		storageParts := []string{
 			string(conn.Driver),
-			strings.ToLower(identity.Host),
+			hostIdentity,
 			fmt.Sprintf("%d", identity.Port),
 			identity.Database,
 			identity.Schema,
 		}
+		effectiveDSN := conn.Dsn
+		if effectiveDSN == "" {
+			effectiveDSN = builtDSN
+		}
 		lookupParts := []string{
+			effectiveDSN,
 			identity.Username,
 			identity.Password,
 			identity.Loc,
@@ -445,6 +481,10 @@ func (q *Query) cacheLookupNamespace() string {
 	return namespace
 }
 
+func (q *Query) cacheLookupFingerprint() string {
+	return cacheNamespaceID(q.cacheLookupNamespace())
+}
+
 func cacheNamespaceID(namespace string) string {
 	sum := sha256.Sum256([]byte(namespace))
 	return hex.EncodeToString(sum[:])
@@ -452,7 +492,7 @@ func cacheNamespaceID(namespace string) string {
 
 // Custom keys use the dependency namespace so CacheInvalidate can remove them
 // across credential rotations. The cached payload still carries its lookup
-// namespace and is rejected when a different role or representation reads it.
+// fingerprint and is rejected when a different role or representation reads it.
 func (q *Query) namespacedCustomCacheKey(key string) string {
 	return "neat:cache:" + cacheNamespaceID(q.cacheDependencyNamespace()) + ":key:" + key
 }
@@ -593,7 +633,7 @@ func (q *Query) loadCachedResult(sqlText string, args []any, dest any) bool {
 		q.prepareCachePublication(sqlText)
 		return false
 	}
-	if err := decodeCachedQueryResult(payload, dest, q.cacheLookupNamespace()); err != nil {
+	if err := decodeCachedQueryResult(payload, dest, q.cacheLookupFingerprint()); err != nil {
 		if errors.Is(err, errCacheLookupMismatch) {
 			q.prepareCachePublication(sqlText)
 			return false
@@ -612,7 +652,7 @@ func (q *Query) storeCachedResult(sqlText string, args []any, dest any) {
 	if !q.canUseCache() || !q.cacheReplaySafe {
 		return
 	}
-	payload, err := encodeCachedQueryResult(dest, q.cacheLookupNamespace())
+	payload, err := encodeCachedQueryResult(dest, q.cacheLookupFingerprint())
 	if err != nil {
 		q.logCacheWarning("query result could not be cached: %v", err)
 		return

@@ -3,6 +3,8 @@ package query
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	contractsdb "github.com/dracory/neat/contracts/database"
@@ -113,11 +115,14 @@ func TestNativeMySQLDSNSharesPhysicalIdentity(t *testing.T) {
 	otherLocation.Dsn = "alice:secret@tcp(db.example.com:3307)/app?charset=utf8mb4&loc=America%2FNew_York"
 	otherDatabase := base
 	otherDatabase.Dsn = "alice:secret@tcp(db.example.com:3307)/archive?charset=utf8mb4&loc=UTC"
+	otherSettings := base
+	otherSettings.Dsn = "alice:secret@tcp(db.example.com:3307)/app?charset=utf8mb4&loc=UTC&parseTime=false"
 
 	baseStorage, baseLookup := stableConnectionCacheIdentity(base, "")
 	roleStorage, roleLookup := stableConnectionCacheIdentity(otherRole, "")
 	locationStorage, locationLookup := stableConnectionCacheIdentity(otherLocation, "")
 	databaseStorage, _ := stableConnectionCacheIdentity(otherDatabase, "")
+	settingsStorage, settingsLookup := stableConnectionCacheIdentity(otherSettings, "")
 	if baseStorage == "" {
 		t.Fatal("native mysql DSN did not produce a physical identity")
 	}
@@ -132,6 +137,12 @@ func TestNativeMySQLDSNSharesPhysicalIdentity(t *testing.T) {
 	}
 	if baseStorage == databaseStorage {
 		t.Fatal("native mysql physical identity ignores database name")
+	}
+	if baseStorage != settingsStorage {
+		t.Fatal("native mysql physical identity includes driver settings")
+	}
+	if baseLookup == settingsLookup {
+		t.Fatal("native mysql lookup identity ignores driver settings")
 	}
 }
 
@@ -173,5 +184,39 @@ func TestTursoCredentialRotationKeepsInvalidationIdentity(t *testing.T) {
 	}
 	if firstLookup == secondLookup {
 		t.Fatal("turso lookup identity does not include credentials")
+	}
+}
+
+func TestSQLiteAliasesSharePhysicalIdentity(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "cache.db")
+	file, err := os.Create(filename)
+	if err != nil {
+		t.Fatalf("create sqlite file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close sqlite file: %v", err)
+	}
+
+	direct := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Database: filename}
+	uri := neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Dsn: "file://" + filename + "?cache=shared"}
+	directStorage, _ := stableConnectionCacheIdentity(direct, filename)
+	uriStorage, uriLookup := stableConnectionCacheIdentity(uri, uri.Dsn)
+	if directStorage == "" || directStorage != uriStorage {
+		t.Fatalf("sqlite aliases have different storage identities: %q vs %q", directStorage, uriStorage)
+	}
+	if uriLookup != "cache=shared" {
+		t.Fatalf("sqlite URI options missing from lookup identity: %q", uriLookup)
+	}
+}
+
+func TestUnixSocketCacheIdentityIsCaseSensitive(t *testing.T) {
+	base := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@unix(/tmp/MySQL.sock)/app"}
+	other := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@unix(/tmp/mysql.sock)/app"}
+
+	firstStorage, _ := stableConnectionCacheIdentity(base, "")
+	secondStorage, _ := stableConnectionCacheIdentity(other, "")
+	if firstStorage == "" || firstStorage == secondStorage {
+		t.Fatal("unix socket paths were lowercased in physical cache identity")
 	}
 }

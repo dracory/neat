@@ -40,6 +40,7 @@ func (q *Query) doCommit() error {
 	}
 
 	if err := q.tx.Commit(); err != nil {
+		q.rollbackCacheWrites(q.tx)
 		return err
 	}
 	q.commitCacheWrites(q.tx)
