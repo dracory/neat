@@ -384,3 +384,25 @@ func TestScanRowsInferredModelJoinUsesQualifiedProjection(t *testing.T) {
 		t.Fatalf("joined read ignored avatar omission: %#v", users[0])
 	}
 }
+
+func TestScanRowsInferredModelJoinIncludesTaggedBytes(t *testing.T) {
+	w := openSQLiteQuery(t)
+	execSQL(t, w, "CREATE TABLE review_documents (id INTEGER PRIMARY KEY, content BLOB)")
+	execSQL(t, w, "CREATE TABLE review_document_tags (document_id INTEGER, label TEXT)")
+	execSQL(t, w, "INSERT INTO review_documents (id, content) VALUES (1, x'010203')")
+	execSQL(t, w, "INSERT INTO review_document_tags (document_id, label) VALUES (1, 'a')")
+
+	type ReviewDocument struct {
+		ID      uint   `db:"id"`
+		Content []byte `db:"content"`
+	}
+
+	w.Q.Join("review_document_tags ON review_document_tags.document_id = review_documents.id")
+	var documents []ReviewDocument
+	if err := w.Q.Find(&documents); err != nil {
+		t.Fatalf("joined Find with tagged bytes failed: %v", err)
+	}
+	if len(documents) != 1 || len(documents[0].Content) != 3 || documents[0].Content[2] != 3 {
+		t.Fatalf("expected nonempty joined blob, got %#v", documents)
+	}
+}

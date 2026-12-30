@@ -24,6 +24,27 @@ func baseTableQualifier(table string) string {
 	if table == "" || strings.Contains(table, "(") {
 		return ""
 	}
+	if table[0] == '"' || table[0] == '`' {
+		quote := table[0]
+		for i := 1; i < len(table); i++ {
+			if table[i] != quote {
+				continue
+			}
+			if i+1 < len(table) && table[i+1] == quote {
+				i++
+				continue
+			}
+			if i+1 == len(table) {
+				return table
+			}
+			rest := strings.TrimSpace(table[i+1:])
+			if len(rest) >= 2 && strings.EqualFold(rest[:2], "as") {
+				rest = strings.TrimSpace(rest[2:])
+			}
+			return rest
+		}
+		return table
+	}
 	if idx := indexASCIIFold(table, " AS ", 0); idx >= 0 {
 		return strings.TrimSpace(table[idx+4:])
 	}

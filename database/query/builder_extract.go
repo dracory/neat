@@ -349,9 +349,11 @@ func (b *Builder) extractFullyTaggedStructColumns(v reflect.Value) []string {
 		if fieldType.Kind() == reflect.Pointer {
 			fieldType = fieldType.Elem()
 		}
+		isByteSlice := fieldType.Kind() == reflect.Slice && fieldType.Elem().Kind() == reflect.Uint8
 		if !typeImplementsValuer(field.Type) &&
 			(fieldType.Kind() == reflect.Slice || fieldType.Kind() == reflect.Struct) &&
-			fieldType != reflect.TypeOf(time.Time{}) {
+			fieldType != reflect.TypeOf(time.Time{}) &&
+			!isByteSlice {
 			if fieldType.Kind() == reflect.Struct {
 				if cols, ok := unwrapTimeColumns(fieldType); ok {
 					columns = append(columns, cols...)

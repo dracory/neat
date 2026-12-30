@@ -282,3 +282,19 @@ func TestBuildSelectJoinedInferredModelQualifiesProjection(t *testing.T) {
 		t.Fatalf("joined grouped read expanded to wildcard: %q", sql)
 	}
 }
+
+func TestBuildSelectJoinedQuotedTableUsesWholeTableQualifier(t *testing.T) {
+	type row struct {
+		ID uint `db:"id"`
+	}
+	q := NewQuery(context.TODO(), nil, &FakeDriver{DialectName: "sqlite"}, "", nil, nil)
+	q.table = `"active users"`
+	q.model = &row{}
+	q.modelExplicit = false
+	q.Join("memberships ON memberships.user_id = \"active users\".id")
+
+	sql, _ := NewBuilder(q).BuildSelect()
+	if !strings.Contains(sql, `SELECT "active users"."id"`) {
+		t.Fatalf("expected whole quoted table qualifier, got %q", sql)
+	}
+}
