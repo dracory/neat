@@ -44,6 +44,15 @@ func NewAssociation(query orm.Query, model any, association string) *Association
 	}
 }
 
+func (a *Association) dialect() (dialect string) {
+	defer func() {
+		if recover() != nil {
+			dialect = ""
+		}
+	}()
+	return string(a.query.Driver())
+}
+
 // Find finds records that match given conditions.
 // The out parameter must be a pointer to a struct or slice for the results.
 // The conds parameter provides optional WHERE conditions for the query.
