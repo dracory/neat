@@ -58,6 +58,7 @@ func (q *Query) Update(column any, value ...any) (*orm.Result, error) {
 		return nil, q.failQuery(sqlStr, args, start, fmt.Errorf("failed to execute UPDATE query: %w", err))
 	}
 	q.logQuery(sqlStr, args, start)
+	q.recordCacheWrite()
 
 	// Fire Updated event if not disabled
 	if !q.withoutEvents && q.model != nil {

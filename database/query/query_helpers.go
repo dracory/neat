@@ -539,6 +539,10 @@ func (q *Query) resetStatement() {
 	q.onlySoftDeleted = false
 	q.excludeSoftDeleted = false
 	q.buildError = nil
+	q.cacheEnabled = false
+	q.cacheKey = ""
+	q.cacheTTL = q.cacheDefaultTTL
+	q.cacheTags = nil
 }
 
 // UpdateOrInsert updates a record if it exists, or creates it if it doesn't.

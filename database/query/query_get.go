@@ -22,6 +22,9 @@ func (q *Query) Get(dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	sql, args := builder.BuildSelect()
+	if clone.loadCachedResult(sql, args, dest) {
+		return nil
+	}
 
 	start := time.Now()
 	ctx, cancel := q.timeoutContext()
@@ -50,6 +53,7 @@ func (q *Query) Get(dest any) error {
 			}
 		}
 
+		clone.storeCachedResult(sql, args, dest)
 		return nil
 	}
 
@@ -81,6 +85,7 @@ func (q *Query) Get(dest any) error {
 		}
 	}
 
+	clone.storeCachedResult(sql, args, dest)
 	return nil
 }
 

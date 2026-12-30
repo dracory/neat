@@ -111,6 +111,15 @@ type Query interface {
 	BeforeCommit(callback func() error)
 	// BeforeRollback registers a callback to be executed before the transaction is rolled back.
 	BeforeRollback(callback func() error)
+	// Cache enables result caching for the next terminal read operation.
+	// Supported forms are Cache(), Cache(ttl), Cache(key), and Cache(key, ttl).
+	Cache(args ...any) Query
+	// CacheInvalidate removes custom-keyed cache entries for this connection.
+	CacheInvalidate(keys ...string) error
+	// CacheInvalidateTags invalidates all cache entries carrying any of the tags.
+	CacheInvalidateTags(tags ...string) error
+	// CacheTags adds tags to the next cached read for grouped invalidation.
+	CacheTags(tags ...string) Query
 	// Commit commits the changes in a transaction.
 	Commit() error
 	// Count retrieves the number of records matching the query conditions.

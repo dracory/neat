@@ -34,6 +34,7 @@ func (q *Query) doCommit() error {
 	for _, cb := range q.beforeCommit {
 		if err := cb(); err != nil {
 			_ = q.tx.Rollback()
+			q.rollbackCacheWrites(q.tx)
 			return fmt.Errorf("beforeCommit hook error: %w", err)
 		}
 	}
@@ -41,6 +42,7 @@ func (q *Query) doCommit() error {
 	if err := q.tx.Commit(); err != nil {
 		return err
 	}
+	q.commitCacheWrites(q.tx)
 
 	for _, cb := range q.afterCommit {
 		if err := cb(); err != nil {
@@ -58,6 +60,7 @@ func (q *Query) doRollback() error {
 	}
 
 	err := q.tx.Rollback()
+	q.rollbackCacheWrites(q.tx)
 	for _, cb := range q.afterRollback {
 		_ = cb()
 	}

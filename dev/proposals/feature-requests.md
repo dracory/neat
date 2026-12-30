@@ -17,12 +17,12 @@ This document is an index of proposed feature improvements for Neat ORM. Each fe
 
 ## Priority Matrix
 
-Updated December 30, 2026 to reflect the completion of many-to-many relationships. A codebase audit on November 29, 2026 confirmed the other statuses below — no proposal marked open or partial turned out to be secretly completed.
+Updated December 30, 2026 to reflect the completion of many-to-many relationships and query caching. A codebase audit on November 29, 2026 confirmed the other statuses below — no proposal marked open or partial turned out to be secretly completed.
 
 | # | Feature | Status | Priority | Impact | Effort | ROI |
 |---|---------|--------|----------|--------|--------|-----|
 | 1 | [ManyToMany Relationships](completed/many-to-many-relationships.md) | Completed | — | — | — | — |
-| 2 | [Query Caching](query-caching.md) | Not Started | Medium | Medium | Medium | Medium |
+| 2 | [Query Caching](completed/query-caching.md) | Completed | — | — | — | — |
 | 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
 | 4 | [Better Error Messages](completed/better-error-messages.md) | Completed | — | — | — | — |
 | 6 | [CLI Tools](cli-tools.md) | Not Started | Medium | High | Medium | High |
@@ -63,7 +63,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 - [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
 
 ### Phase 3 (Enhanced Experience - Medium/High Effort)
-- [Query Caching](query-caching.md)
+- ~~Query Caching~~ — completed (moved to `completed/`)
 - ~~Benchmark Suite~~ — completed (moved to `completed/`)
 - [Database-Specific Features](database-specific-features.md) (remaining: JSONB arrays, FTS5, spatial)
 - [Driver-Specific JSON Grammar](driver-specific-json-query-support.md) (Oracle/SQL Server JSON support)
@@ -72,6 +72,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Query caching** — TTL-backed query result caching, pluggable backends, table-aware automatic invalidation, transactional invalidation, and tag-based bulk invalidation (see `dev/proposals/completed/query-caching.md`)
 - **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, dialect-aware placeholder lexing, and numbered placeholder/callback binding fixes (see `dev/proposals/completed/property-based-testing.md`)
 - **Better error messages** — failed queries now record execution timing, debug failures include normalized query shape plus duration and stack traces, and production redaction remains intact (see `dev/proposals/completed/better-error-messages.md`)
 - **Write operations: table inference and Valuer on nil values** — `Create`, `Save`, `Update`, `Delete`, and related write ops resolve the table from `TableName()` or struct name without `.Model()`, and nil `driver.Valuer` fields are bound (see `dev/proposals/completed/write-ops-model-inference-and-valuer.md`)

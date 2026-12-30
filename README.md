@@ -10,6 +10,7 @@ A powerful and elegant ORM (Object-Relational Mapping) library for Go, designed 
 ## Features
 
 - **Query Builder**: Fluent and intuitive query building interface
+- **Query Caching**: TTL-backed query result caching with pluggable backends, automatic table invalidation, and tag-based bulk invalidation
 - **ORM**: Full ORM support with models and relationships
 - **Schema Builder**: Database schema creation and modification
 - **Migrations**: Complete database migration system with the `Migrator` package, schema builder, rollback support, and automatic tracking (major advantage over most Go ORMs)
@@ -147,6 +148,53 @@ err := db.Query().Where("id", 1).First(&user)
 var users []User
 err := db.Query().Where("name", "John").Get(&users)
 ```
+
+### Query Caching
+
+```go
+// Cache a query for five minutes
+var user User
+err := db.Query().Cache(5*time.Minute).Where("id", 1).First(&user)
+
+// Use a custom key and invalidate it explicitly
+err = db.Query().Cache("user:1", 10*time.Minute).Where("id", 1).First(&user)
+err = db.Query().CacheInvalidate("user:1")
+
+// Attach tags for bulk invalidation
+var users []User
+err = db.Query().Cache(time.Minute).CacheTags("users").Find(&users)
+err = db.Query().CacheInvalidateTags("users")
+```
+
+Cached reads use a per-database in-memory backend by default. Successful model writes automatically invalidate entries tagged for their table; transactional writes invalidate after commit. Configure a shared or external backend with `database.WithQueryCache`:
+
+```go
+import (
+    "github.com/dracory/neat/database"
+    "github.com/dracory/neat/database/cache"
+)
+
+backend := cache.NewMemory()
+db, err := neat.NewFromDSN(
+    "sqlite://app.db",
+    database.WithQueryCache(backend, time.Minute),
+)
+```
+
+A Redis backend is included for shared caches:
+
+```go
+import (
+    "github.com/redis/go-redis/v9"
+
+    "github.com/dracory/neat/database/cache"
+)
+
+client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+backend := cache.NewRedis(client)
+```
+
+Other cache stores can be integrated by implementing `database/cache.Backend`.
 
 ### Updating Records
 
@@ -785,12 +833,12 @@ Neat ORM is actively developed with the following features implemented:
 - ✅ GODB driver (query compiled-in Go data slices as database, no file I/O)
 - ✅ Connection pooling
 - ✅ Context support
+- ✅ Query caching with TTL, pluggable backends, automatic table invalidation, and cache tags
 
 ### Planned Features
 
 - [ ] Additional migration drivers (SQL, custom drivers)
 - [ ] More relationship types (HasManyThrough)
-- [ ] Query caching
 - [ ] Full-text search support
 - [ ] Scopes and global scopes
 - [ ] Mutators and accessors

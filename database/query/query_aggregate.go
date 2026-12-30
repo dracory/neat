@@ -32,6 +32,9 @@ func (q *Query) Count(count *int64) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	sql, args := builder.BuildSelect()
+	if clone.loadCachedResult(sql, args, count) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -54,6 +57,7 @@ func (q *Query) Count(count *int64) error {
 
 	// Log query if enabled
 	q.logQuery(sql, args, start)
+	clone.storeCachedResult(sql, args, count)
 
 	return nil
 }
@@ -80,6 +84,9 @@ func (q *Query) Sum(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	querySQL, args := builder.BuildSelect()
+	if clone.loadCachedResult(querySQL, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -100,6 +107,7 @@ func (q *Query) Sum(column string, dest any) error {
 		if err == sql.ErrNoRows {
 			// No rows found - set zero value for destination
 			zeroValue(dest)
+			clone.storeCachedResult(querySQL, args, dest)
 			return nil
 		}
 		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute SUM query: %w", err))
@@ -107,6 +115,7 @@ func (q *Query) Sum(column string, dest any) error {
 
 	// Log query if enabled
 	q.logQuery(querySQL, args, start)
+	clone.storeCachedResult(querySQL, args, dest)
 
 	return nil
 }
@@ -133,6 +142,9 @@ func (q *Query) Avg(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	querySQL, args := builder.BuildSelect()
+	if clone.loadCachedResult(querySQL, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -153,6 +165,7 @@ func (q *Query) Avg(column string, dest any) error {
 		if err == sql.ErrNoRows {
 			// No rows found - set zero value for destination
 			zeroValue(dest)
+			clone.storeCachedResult(querySQL, args, dest)
 			return nil
 		}
 		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute AVG query: %w", err))
@@ -160,6 +173,7 @@ func (q *Query) Avg(column string, dest any) error {
 
 	// Log query if enabled
 	q.logQuery(querySQL, args, start)
+	clone.storeCachedResult(querySQL, args, dest)
 
 	return nil
 }
@@ -186,6 +200,9 @@ func (q *Query) Min(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	querySQL, args := builder.BuildSelect()
+	if clone.loadCachedResult(querySQL, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -206,6 +223,7 @@ func (q *Query) Min(column string, dest any) error {
 		if err == sql.ErrNoRows {
 			// No rows found - set zero value for destination
 			zeroValue(dest)
+			clone.storeCachedResult(querySQL, args, dest)
 			return nil
 		}
 		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute MIN query: %w", err))
@@ -213,6 +231,7 @@ func (q *Query) Min(column string, dest any) error {
 
 	// Log query if enabled
 	q.logQuery(querySQL, args, start)
+	clone.storeCachedResult(querySQL, args, dest)
 
 	return nil
 }
@@ -239,6 +258,9 @@ func (q *Query) Max(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	querySQL, args := builder.BuildSelect()
+	if clone.loadCachedResult(querySQL, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -259,6 +281,7 @@ func (q *Query) Max(column string, dest any) error {
 		if err == sql.ErrNoRows {
 			// No rows found - set zero value for destination
 			zeroValue(dest)
+			clone.storeCachedResult(querySQL, args, dest)
 			return nil
 		}
 		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute MAX query: %w", err))
@@ -266,6 +289,7 @@ func (q *Query) Max(column string, dest any) error {
 
 	// Log query if enabled
 	q.logQuery(querySQL, args, start)
+	clone.storeCachedResult(querySQL, args, dest)
 
 	return nil
 }
@@ -288,6 +312,9 @@ func (q *Query) Exists(exists *bool) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	sql, args := builder.BuildSelect()
+	if clone.loadCachedResult(sql, args, exists) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -313,6 +340,7 @@ func (q *Query) Exists(exists *bool) error {
 
 	// Log query if enabled
 	q.logQuery(sql, args, start)
+	clone.storeCachedResult(sql, args, exists)
 
 	return nil
 }
@@ -332,6 +360,9 @@ func (q *Query) Pluck(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	sql, args := builder.BuildSelect()
+	if clone.loadCachedResult(sql, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -346,7 +377,11 @@ func (q *Query) Pluck(column string, dest any) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.failQueryResults(sql, args, start, q.pluckRows(rows, dest))
+		if err := q.pluckRows(rows, dest); err != nil {
+			return q.failQueryResults(sql, args, start, err)
+		}
+		clone.storeCachedResult(sql, args, dest)
+		return nil
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -361,7 +396,11 @@ func (q *Query) Pluck(column string, dest any) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.failQueryResults(sql, args, start, q.pluckRows(rows, dest))
+	if err := q.pluckRows(rows, dest); err != nil {
+		return q.failQueryResults(sql, args, start, err)
+	}
+	clone.storeCachedResult(sql, args, dest)
+	return nil
 }
 
 // Value retrieves a single column's value from the first result.
@@ -382,6 +421,9 @@ func (q *Query) Value(column string, dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(clone)
 	querySQL, args := builder.BuildSelect()
+	if clone.loadCachedResult(querySQL, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -402,6 +444,7 @@ func (q *Query) Value(column string, dest any) error {
 		if err == sql.ErrNoRows {
 			// No rows found is not an error for Value - return zero value
 			zeroValue(dest)
+			clone.storeCachedResult(querySQL, args, dest)
 			return nil
 		}
 		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to execute VALUE query: %w", err))
@@ -409,6 +452,7 @@ func (q *Query) Value(column string, dest any) error {
 
 	// Log query if enabled
 	q.logQuery(querySQL, args, start)
+	clone.storeCachedResult(querySQL, args, dest)
 
 	return nil
 }

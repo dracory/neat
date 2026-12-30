@@ -7,6 +7,7 @@ import (
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/contracts/log"
+	"github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/db"
 	"github.com/dracory/neat/database/driver"
 	"github.com/dracory/neat/database/observer"
@@ -40,6 +41,9 @@ func NewQuery(ctx context.Context, db *sql.DB, drv driver.Driver, connection str
 		withoutEvents:   false,
 		dispatcher:      observer.NewDispatcher(log),
 		debugState:      debugState,
+		cacheBackend:    cache.NewMemory(),
+		cacheDefaultTTL: defaultQueryCacheTTL,
+		cacheWrites:     newCacheWriteTracker(),
 	}
 }
 
@@ -122,6 +126,9 @@ func (q *Query) newQuery() *Query {
 	newQ.queryLog = q.queryLog
 	newQ.withRelations = nil
 	newQ.relationConstraints = nil
+	newQ.cacheBackend = q.cacheBackend
+	newQ.cacheDefaultTTL = q.cacheDefaultTTL
+	newQ.cacheWrites = q.cacheWrites
 	// Note: buildError is intentionally NOT copied to newQuery()
 	// newQuery() creates a fresh query without inheriting build errors
 	// Use Clone() to preserve buildError across query copies

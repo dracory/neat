@@ -12,6 +12,7 @@ import (
 	"github.com/dracory/neat/contracts/database"
 	contractsorm "github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/contracts/log"
+	querycache "github.com/dracory/neat/database/cache"
 	"github.com/dracory/neat/database/db"
 	"github.com/dracory/neat/database/driver"
 	"github.com/dracory/neat/database/query"
@@ -64,13 +65,23 @@ type OrmOption func(*ormOptions)
 
 // ormOptions holds configuration options for Orm.
 type ormOptions struct {
-	skipPing bool
+	skipPing        bool
+	cacheBackend    querycache.Backend
+	cacheDefaultTTL time.Duration
 }
 
 // WithSkipPing sets whether to skip the database ping during initialization.
 func WithSkipPing(skip bool) OrmOption {
 	return func(o *ormOptions) {
 		o.skipPing = skip
+	}
+}
+
+// WithQueryCache configures the query result cache backend and default TTL.
+func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) OrmOption {
+	return func(o *ormOptions) {
+		o.cacheBackend = backend
+		o.cacheDefaultTTL = defaultTTL
 	}
 }
 
@@ -92,7 +103,7 @@ func BuildOrm(ctx context.Context, dbConfig *db.DBConfig, connection string, log
 	}
 
 	// Build query for the connection
-	query, err := buildQuery(ctx, dbConfig, connection, log, drivers, dbConnections, o.skipPing)
+	query, err := buildQuery(ctx, dbConfig, connection, log, drivers, dbConnections, o.skipPing, o.cacheBackend, o.cacheDefaultTTL)
 	if err != nil {
 		return NewOrm(ctx, dbConfig, connection, nil, nil, log, nil, refresh, drivers, dbConnections), err
 	}
@@ -105,7 +116,7 @@ func BuildOrm(ctx context.Context, dbConfig *db.DBConfig, connection string, log
 }
 
 // buildQuery builds a query instance for the given connection.
-func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, log log.Log, drivers map[string]driver.Driver, dbConnections map[string]*sql.DB, skipPing bool) (contractsorm.Query, error) {
+func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, log log.Log, drivers map[string]driver.Driver, dbConnections map[string]*sql.DB, skipPing bool, cacheBackend querycache.Backend, cacheDefaultTTL time.Duration) (contractsorm.Query, error) {
 	connConfig, ok := dbConfig.Connections[connection]
 	if !ok {
 		return nil, fmt.Errorf("connection %s not found in configuration", connection)
@@ -243,6 +254,7 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 	}
 
 	// Create query instance — use replica routing if replicas are configured
+	var builtQuery *query.Query
 	if readSQLDB != nil || writeSQLDB != nil {
 		writeConn := sqlDB
 		if writeSQLDB != nil {
@@ -252,14 +264,23 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 		if readSQLDB != nil {
 			readConn = readSQLDB
 		}
-		return query.NewQueryWithReplicas(ctx, writeConn, readConn, dbDriver, connection, dbConfig, log), nil
+		builtQuery = query.NewQueryWithReplicas(ctx, writeConn, readConn, dbDriver, connection, dbConfig, log)
+	} else {
+		builtQuery = query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
 	}
-	return query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log), nil
+	if cacheBackend != nil {
+		builtQuery.UseCacheBackend(cacheBackend, cacheDefaultTTL)
+	}
+	return builtQuery, nil
 }
 
 // BuildOrmFromDB builds an Orm instance from an already-open *sql.DB.
 // The caller retains ownership of sqlDB; connection pool settings are not modified.
-func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driver, connection string, dbConfig *db.DBConfig, log log.Log, refresh func()) (*Orm, error) {
+func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driver, connection string, dbConfig *db.DBConfig, log log.Log, refresh func(), opts ...OrmOption) (*Orm, error) {
+	o := &ormOptions{}
+	for _, opt := range opts {
+		opt(o)
+	}
 	dbDriver := createDriver(driverName)
 	drivers := map[string]driver.Driver{
 		connection: dbDriver,
@@ -269,6 +290,9 @@ func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driv
 	}
 
 	q := query.NewQuery(ctx, sqlDB, dbDriver, connection, dbConfig, log)
+	if o.cacheBackend != nil {
+		q.UseCacheBackend(o.cacheBackend, o.cacheDefaultTTL)
+	}
 	queries := map[string]contractsorm.Query{
 		connection: q,
 	}
@@ -341,6 +365,16 @@ func createDriver(driverName database.Driver) driver.Driver {
 	}
 }
 
+func cacheConfigFromQuery(q contractsorm.Query) (querycache.Backend, time.Duration) {
+	if configured, ok := q.(interface {
+		CacheBackend() querycache.Backend
+		CacheDefaultTTL() time.Duration
+	}); ok {
+		return configured.CacheBackend(), configured.CacheDefaultTTL()
+	}
+	return nil, 0
+}
+
 func (r *Orm) Connection(name string) contractsorm.Orm {
 	if name == "" {
 		name = r.dbConfig.Default
@@ -353,7 +387,8 @@ func (r *Orm) Connection(name string) contractsorm.Orm {
 		return NewOrm(r.ctx, r.dbConfig, name, instance, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)
 	}
 
-	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false)
+	cacheBackend, cacheDefaultTTL := cacheConfigFromQuery(r.query)
+	query, err := buildQuery(r.ctx, r.dbConfig, name, r.log, r.drivers, r.dbConnections, false, cacheBackend, cacheDefaultTTL)
 	if err != nil || query == nil {
 		r.log.Errorf("[Orm] Init %s connection error: %v", name, err)
 		return NewOrm(r.ctx, r.dbConfig, name, nil, r.queries, r.log, r.modelToObserver, r.refresh, r.drivers, r.dbConnections)

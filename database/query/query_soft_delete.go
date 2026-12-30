@@ -123,6 +123,7 @@ func (q *Query) SoftDelete(value ...any) (*orm.Result, error) {
 		return nil, query.failQuery(deleteSQL, args, start, fmt.Errorf("failed to execute SOFT DELETE query: %w", err))
 	}
 	query.logQuery(deleteSQL, args, start)
+	query.recordCacheWrite()
 
 	if !query.withoutEvents && query.model != nil {
 		attributes := observer.ExtractModelAttributes(query.model)

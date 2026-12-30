@@ -330,6 +330,8 @@ func (q *Query) Create(value any) error {
 		}
 	}
 
+	q.recordCacheWrite()
+
 	// Fire Created event if not disabled
 	if !q.withoutEvents {
 		attributes := observer.ExtractModelAttributes(value)

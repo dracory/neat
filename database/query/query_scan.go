@@ -18,6 +18,9 @@ func (q *Query) Scan(dest any) error {
 	// Build SELECT query
 	builder := NewBuilder(q)
 	sql, args := builder.BuildSelect()
+	if q.loadCachedResult(sql, args, dest) {
+		return nil
+	}
 
 	// Execute query
 	ctx, cancel := q.timeoutContext()
@@ -32,7 +35,11 @@ func (q *Query) Scan(dest any) error {
 		defer func() { _ = rows.Close() }()
 		q.logQuery(sql, args, start)
 
-		return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
+		if err := q.scanRows(rows, dest); err != nil {
+			return q.failQueryResults(sql, args, start, err)
+		}
+		q.storeCachedResult(sql, args, dest)
+		return nil
 	}
 
 	databaseConn, err := q.ReadDB()
@@ -47,7 +54,11 @@ func (q *Query) Scan(dest any) error {
 	defer func() { _ = rows.Close() }()
 	q.logQuery(sql, args, start)
 
-	return q.failQueryResults(sql, args, start, q.scanRows(rows, dest))
+	if err := q.scanRows(rows, dest); err != nil {
+		return q.failQueryResults(sql, args, start, err)
+	}
+	q.storeCachedResult(sql, args, dest)
+	return nil
 }
 
 // scanRows scans database rows into the destination.
