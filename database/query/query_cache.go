@@ -298,7 +298,7 @@ func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
 
 	switch {
 	case hostPart == "":
-		config.Host = "localhost"
+		config.Host = "127.0.0.1"
 		config.Port = 3306
 	case strings.HasPrefix(hostPart, "tcp(") && strings.HasSuffix(hostPart, ")"):
 		address := strings.TrimSuffix(strings.TrimPrefix(hostPart, "tcp("), ")")
@@ -356,7 +356,7 @@ func tursoCacheEndpoint(identity string) string {
 		return ""
 	}
 	if parsed, err := url.Parse(identity); err == nil && parsed.Hostname() != "" {
-		endpoint := parsed.Hostname()
+		endpoint := strings.ToLower(parsed.Host)
 		if parsed.EscapedPath() != "" && parsed.EscapedPath() != "/" {
 			endpoint += parsed.EscapedPath()
 		}

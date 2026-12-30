@@ -220,3 +220,25 @@ func TestUnixSocketCacheIdentityIsCaseSensitive(t *testing.T) {
 		t.Fatal("unix socket paths were lowercased in physical cache identity")
 	}
 }
+
+func TestTursoEndpointPreservesPort(t *testing.T) {
+	first := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Database: "localhost:8080?tls=0"}
+	second := neatdb.ConnectionConfig{Driver: contractsdb.DriverTurso, Database: "localhost:8081?tls=0"}
+
+	firstStorage, _ := stableConnectionCacheIdentity(first, "libsql://localhost:8080?tls=0")
+	secondStorage, _ := stableConnectionCacheIdentity(second, "libsql://localhost:8081?tls=0")
+	if firstStorage == "" || firstStorage == secondStorage {
+		t.Fatal("turso endpoint ports were merged in physical cache identity")
+	}
+}
+
+func TestNativeMySQLDefaultLoopbackIdentity(t *testing.T) {
+	implicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@/app"}
+	explicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@tcp(127.0.0.1:3306)/app"}
+
+	implicitStorage, _ := stableConnectionCacheIdentity(implicit, "")
+	explicitStorage, _ := stableConnectionCacheIdentity(explicit, "")
+	if implicitStorage == "" || implicitStorage != explicitStorage {
+		t.Fatal("native mysql default loopback did not match explicit 127.0.0.1:3306")
+	}
+}
