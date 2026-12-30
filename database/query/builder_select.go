@@ -51,10 +51,17 @@ func baseTableQualifier(table string) string {
 				end++
 			}
 		}
-		if end >= len(table) || table[end] != '.' {
+		lookahead := end
+		for lookahead < len(table) && strings.ContainsRune(" \t\r\n", rune(table[lookahead])) {
+			lookahead++
+		}
+		if lookahead >= len(table) || table[lookahead] != '.' {
 			break
 		}
-		end++
+		end = lookahead + 1
+		for end < len(table) && strings.ContainsRune(" \t\r\n", rune(table[end])) {
+			end++
+		}
 	}
 	if end == 0 {
 		return ""

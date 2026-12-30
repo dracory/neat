@@ -310,6 +310,8 @@ func TestBuildSelectJoinedQuotedSchemaUsesFullTableQualifier(t *testing.T) {
 	}{
 		{`"main"."users"`, `SELECT "main"."users"."id"`},
 		{`"main"."users" AS u`, `SELECT "u"."id"`},
+		{`main. "users" AS u`, `SELECT "u"."id"`},
+		{`main ."users" AS u`, `SELECT "u"."id"`},
 		{`"main"."users" u`, `SELECT "u"."id"`},
 	} {
 		q := NewQuery(context.TODO(), nil, &FakeDriver{DialectName: "sqlite"}, "", nil, nil)
