@@ -1,6 +1,7 @@
 package association
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"strings"
 
@@ -83,6 +84,12 @@ func getFieldByTagOrNameForDialect(val reflect.Value, fieldName string, dialect 
 	return reflect.Value{}, nil
 }
 
+var associationDriverValuerType = reflect.TypeOf((*driver.Valuer)(nil)).Elem()
+
+func associationTypeImplementsValuer(t reflect.Type) bool {
+	return t.Implements(associationDriverValuerType) || reflect.PointerTo(t).Implements(associationDriverValuerType)
+}
+
 type associationFieldCandidate struct {
 	value       reflect.Value
 	structField reflect.StructField
@@ -96,18 +103,12 @@ func collectAssociationFields(val reflect.Value, depth int) []associationFieldCa
 	for i := 0; i < val.NumField(); i++ {
 		structField := val.Type().Field(i)
 		field := val.Field(i)
-		if structField.Anonymous {
-			embedded := field
-			if embedded.Kind() == reflect.Pointer {
-				if embedded.IsNil() {
-					continue
-				}
-				embedded = embedded.Elem()
-			}
-			if embedded.Kind() == reflect.Struct {
-				fields = append(fields, collectAssociationFields(embedded, depth+1)...)
-				continue
-			}
+		if _, _, ignored := structref.FieldColumnMapping(structField); ignored {
+			continue
+		}
+		if structField.Anonymous && field.Kind() == reflect.Struct && !associationTypeImplementsValuer(field.Type()) {
+			fields = append(fields, collectAssociationFields(field, depth+1)...)
+			continue
 		}
 		fields = append(fields, associationFieldCandidate{value: field, structField: structField})
 	}

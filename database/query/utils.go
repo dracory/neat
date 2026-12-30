@@ -230,6 +230,13 @@ func copyScanResults(v reflect.Value, columns []string, dests []any) {
 		}
 		dest := dests[i]
 
+		// Scanner/valuer fields are scanned directly into their final address.
+		// Check that before nullable wrappers because sql.NullString is both a
+		// scanner destination and the wrapper type used for plain strings.
+		if field.CanAddr() && field.CanInterface() && reflect.ValueOf(dest) == reflect.ValueOf(field.Addr().Interface()) {
+			continue
+		}
+
 		// Handle nullable wrappers produced by nullableScanDest
 		switch d := dest.(type) {
 		case *sql.NullString:
