@@ -306,7 +306,7 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 	cfg := db.DBConfig{
 		Default: connName,
 		Connections: map[string]db.ConnectionConfig{
-			connName: {Driver: o.driver, Database: databaseName, Dsn: o.cacheDSN},
+			connName: {Driver: o.driver, Database: databaseName},
 		},
 		Debug: o.debug,
 	}
@@ -322,7 +322,7 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 		seeder:   databaseseeder.NewRunner(),
 	}
 
-	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {}, databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace))
+	ormInstance, err := databaseorm.BuildOrmFromDB(o.ctx, sqlDB, o.driver, connName, &cfg, o.logger, func() {}, databaseorm.WithQueryCache(o.cacheBackend, o.cacheDefaultTTL), databaseorm.WithQueryCacheNamespace(o.cacheNamespace), databaseorm.WithQueryCacheDSN(o.cacheDSN))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ORM from *sql.DB: %w", err)
 	}

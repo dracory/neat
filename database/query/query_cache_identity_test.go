@@ -398,6 +398,7 @@ func TestTursoTransportAliasesSharePhysicalIdentity(t *testing.T) {
 func TestSQLiteSharedMemoryIdentityDetection(t *testing.T) {
 	shared := []string{
 		"file:orders?mode=memory&cache=shared",
+		"file:orders?MODE=memory&CACHE=shared",
 		"file::memory:?cache=shared",
 		"file:%3Amemory%3A?cache=shared",
 	}
@@ -442,13 +443,14 @@ func TestQueryConnectionRetainsConfiguredNamespaceForOpaqueDSN(t *testing.T) {
 	dsn := "host=localhost dbname=app user=app sslmode=disable"
 	cfg := &neatdb.DBConfig{
 		Connections: map[string]neatdb.ConnectionConfig{
-			"main": {Driver: contractsdb.DriverPostgres, Dsn: dsn},
+			"main":  {Driver: contractsdb.DriverPostgres, Dsn: dsn},
+			"alias": {Driver: contractsdb.DriverPostgres, Dsn: dsn},
 		},
 	}
 	root := NewQuery(context.Background(), nil, nil, "main", cfg, nil)
 	root.UseConfiguredCacheNamespace("app")
 
-	connected, ok := root.Connection("main").(*Query)
+	connected, ok := root.Connection("alias").(*Query)
 	if !ok {
 		t.Fatal("query-level connection did not return a query")
 	}

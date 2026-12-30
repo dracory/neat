@@ -167,6 +167,9 @@ func TestQueryCacheSharedMemorySQLDBHandleSharesInvalidation(t *testing.T) {
 		t.Fatalf("NewFromSQLDB failed: %v", err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	if got := wrapped.config.Connections["default"].Dsn; got != "" {
+		t.Fatalf("cache identity DSN leaked into wrapped connection config: %q", got)
+	}
 
 	if _, err := configured.Query().Exec("CREATE TABLE cache_wrapped_memory_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
 		t.Fatalf("create table failed: %v", err)

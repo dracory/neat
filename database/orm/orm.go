@@ -69,6 +69,7 @@ type ormOptions struct {
 	cacheBackend    querycache.Backend
 	cacheDefaultTTL time.Duration
 	cacheNamespace  string
+	cacheDSN        string
 }
 
 // WithSkipPing sets whether to skip the database ping during initialization.
@@ -93,6 +94,14 @@ func WithQueryCache(backend querycache.Backend, defaultTTL time.Duration) OrmOpt
 func WithQueryCacheNamespace(namespace string) OrmOption {
 	return func(o *ormOptions) {
 		o.cacheNamespace = namespace
+	}
+}
+
+// WithQueryCacheDSN supplies the original DSN for cache identity when wrapping
+// an already-open handle. It is not used to open another connection.
+func WithQueryCacheDSN(dsn string) OrmOption {
+	return func(o *ormOptions) {
+		o.cacheDSN = dsn
 	}
 }
 
@@ -317,6 +326,9 @@ func BuildOrmFromDB(ctx context.Context, sqlDB *sql.DB, driverName database.Driv
 	connConfig := db.ConnectionConfig{}
 	if dbConfig != nil {
 		connConfig = dbConfig.Connections[connection]
+	}
+	if o.cacheDSN != "" {
+		connConfig.Dsn = o.cacheDSN
 	}
 	stableCacheNamespace := false
 	if connConfig.Dsn != "" {
