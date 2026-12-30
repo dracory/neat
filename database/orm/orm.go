@@ -283,7 +283,7 @@ func buildQuery(ctx context.Context, dbConfig *db.DBConfig, connection string, l
 		builtQuery.UseConfiguredCacheNamespace(cacheNamespace)
 	}
 	stableCacheNamespace := builtQuery.UseStableCacheNamespace(connConfig, dsn)
-	if cacheNamespace != "" && !stableCacheNamespace {
+	if cacheNamespace != "" && !stableCacheNamespace && !builtQuery.UsesMemoryCacheStorage() && builtQuery.CacheNamespaceOverride() == "" {
 		builtQuery.UseCacheNamespace(cacheNamespace)
 	}
 	if cacheBackend != nil {

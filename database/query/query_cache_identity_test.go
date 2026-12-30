@@ -418,3 +418,21 @@ func TestSQLiteSharedMemoryIdentityDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedMemoryNamespaceScopesDatabaseName(t *testing.T) {
+	conn := func(dsn string) neatdb.ConnectionConfig {
+		return neatdb.ConnectionConfig{Driver: contractsdb.DriverSqlite, Dsn: dsn}
+	}
+	first := scopedSharedMemoryCacheNamespace("base", conn("file:orders?mode=memory&cache=shared"), "")
+	alias := scopedSharedMemoryCacheNamespace("base", conn("file:orders?cache=shared&mode=memory"), "")
+	encodedAlias := scopedSharedMemoryCacheNamespace("base", conn("file:order%73?mode=memory&cache=shared"), "")
+	different := scopedSharedMemoryCacheNamespace("base", conn("file:archive?mode=memory&cache=shared"), "")
+	slashDistinct := scopedSharedMemoryCacheNamespace("base", conn("file:/orders?mode=memory&cache=shared"), "")
+
+	if first == "" || first != alias || first != encodedAlias {
+		t.Fatal("equivalent shared-memory URIs did not share a scoped namespace")
+	}
+	if first == different || first == slashDistinct {
+		t.Fatal("distinct shared-memory URIs share a scoped namespace")
+	}
+}

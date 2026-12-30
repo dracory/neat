@@ -168,6 +168,47 @@ func TestQueryCacheQueryLevelConnectionUsesConfiguredNamespace(t *testing.T) {
 	}
 }
 
+func TestQueryCacheQueryLevelSharedMemoryDatabasesRemainIsolated(t *testing.T) {
+	backend := cache.NewMemory()
+	cfg := neatdb.DBConfig{
+		Default: "main",
+		Connections: map[string]neatdb.ConnectionConfig{
+			"main":    {Driver: "sqlite", Database: filepath.Join(t.TempDir(), "main.db")},
+			"live":    {Driver: "sqlite", Dsn: "file:neat-query-level-live?mode=memory&cache=shared"},
+			"archive": {Driver: "sqlite", Dsn: "file:neat-query-level-archive?mode=memory&cache=shared"},
+		},
+	}
+	db, err := New(cfg, WithQueryCache(backend, time.Minute), WithQueryCacheNamespace("query-level-shared-memory"), SkipPing())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	for _, item := range []struct {
+		connection string
+		value      string
+	}{{"live", "live"}, {"archive", "archive"}} {
+		q := db.Query().Connection(item.connection)
+		if _, err := q.Exec("CREATE TABLE cache_distinct_memory_test (id INTEGER PRIMARY KEY, name TEXT)"); err != nil {
+			t.Fatalf("create %s table failed: %v", item.connection, err)
+		}
+		if _, err := q.Exec("INSERT INTO cache_distinct_memory_test VALUES (1, ?)", item.value); err != nil {
+			t.Fatalf("insert %s failed: %v", item.connection, err)
+		}
+	}
+
+	var liveRow, archiveRow map[string]any
+	if err := db.Query().Connection("live").Table("cache_distinct_memory_test").Cache(time.Minute).First(&liveRow); err != nil {
+		t.Fatalf("live read failed: %v", err)
+	}
+	if err := db.Query().Connection("archive").Table("cache_distinct_memory_test").Cache(time.Minute).First(&archiveRow); err != nil {
+		t.Fatalf("archive read failed: %v", err)
+	}
+	if liveRow["name"] != "live" || archiveRow["name"] != "archive" {
+		t.Fatalf("shared-memory cache mixed databases: live=%v archive=%v", liveRow["name"], archiveRow["name"])
+	}
+}
+
 func TestQueryCacheNamespaceOverrideDoesNotMergeNamedConnections(t *testing.T) {
 	backend := cache.NewMemory()
 	dir := t.TempDir()

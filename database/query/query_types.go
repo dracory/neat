@@ -123,6 +123,7 @@ type Query struct {
 	cacheConfiguredNamespace string
 	cacheDisabled            bool
 	cacheSharedMemory        bool
+	cacheMemoryStorage       bool
 	cacheReplaySafe          bool
 	cacheGenerations         map[string]uint64
 	cacheGenerationCapture   bool

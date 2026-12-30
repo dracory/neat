@@ -136,6 +136,7 @@ func (q *Query) newQuery() *Query {
 	newQ.cacheConfiguredNamespace = q.cacheConfiguredNamespace
 	newQ.cacheDisabled = q.cacheDisabled
 	newQ.cacheSharedMemory = q.cacheSharedMemory
+	newQ.cacheMemoryStorage = q.cacheMemoryStorage
 	// Note: buildError is intentionally NOT copied to newQuery()
 	// newQuery() creates a fresh query without inheriting build errors
 	// Use Clone() to preserve buildError across query copies

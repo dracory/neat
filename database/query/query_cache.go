@@ -229,6 +229,11 @@ func (q *Query) CacheNamespaceOverride() string {
 	return q.cacheNamespaceOverride
 }
 
+// UsesMemoryCacheStorage reports whether this connection uses volatile SQLite-style memory storage.
+func (q *Query) UsesMemoryCacheStorage() bool {
+	return q.cacheMemoryStorage
+}
+
 func newCacheInstanceNamespace() string {
 	var randomness [16]byte
 	if _, err := rand.Read(randomness[:]); err == nil {
@@ -236,6 +241,8 @@ func newCacheInstanceNamespace() string {
 	}
 	return fmt.Sprintf("instance:%d", time.Now().UnixNano())
 }
+
+var cacheProcessNamespace = newCacheInstanceNamespace()
 
 func sqliteCacheStoragePath(path string) string {
 	path = strings.TrimSpace(path)
@@ -276,28 +283,45 @@ func splitCachePathIdentity(identity string) (path string, options string) {
 	return identity, ""
 }
 
-func sqliteSharedMemoryCacheIdentity(identity string) bool {
-	path, rawOptions := splitCachePathIdentity(identity)
-	if rawOptions == "" {
-		return false
+func sqliteCacheMemoryPath(path string) string {
+	if !strings.HasPrefix(path, "file:") {
+		return path
 	}
-	options, _ := url.ParseQuery(rawOptions)
-	if !strings.EqualFold(options.Get("cache"), "shared") {
-		return false
-	}
-	if strings.EqualFold(options.Get("mode"), "memory") {
-		return true
+	if parsed, err := url.Parse(path); err == nil {
+		switch {
+		case parsed.Path != "":
+			return parsed.Path
+		case parsed.Opaque != "":
+			if decoded, err := url.PathUnescape(parsed.Opaque); err == nil {
+				return decoded
+			}
+			return parsed.Opaque
+		}
 	}
 	path = strings.TrimPrefix(path, "file:")
 	if decoded, err := url.PathUnescape(path); err == nil {
-		path = decoded
+		return decoded
 	}
-	return path == ":memory:"
+	return path
 }
 
-func connectionUsesSharedMemoryCache(conn neatdb.ConnectionConfig, builtDSN string) bool {
+func sqliteMemoryCacheIdentity(identity string) (name string, memory bool, shared bool) {
+	path, rawOptions := splitCachePathIdentity(identity)
+	options, _ := url.ParseQuery(rawOptions)
+	name = sqliteCacheMemoryPath(path)
+	memory = strings.EqualFold(options.Get("mode"), "memory") || name == ":memory:"
+	shared = strings.EqualFold(options.Get("cache"), "shared")
+	return name, memory, shared
+}
+
+func sqliteSharedMemoryCacheIdentity(identity string) bool {
+	_, memory, shared := sqliteMemoryCacheIdentity(identity)
+	return memory && shared
+}
+
+func sqliteCacheConnectionIdentity(conn neatdb.ConnectionConfig, builtDSN string) (string, bool) {
 	if conn.Driver != contractsdb.DriverSqlite && conn.Driver != contractsdb.DriverTurso {
-		return false
+		return "", false
 	}
 	identity := conn.Dsn
 	if identity == "" {
@@ -306,7 +330,28 @@ func connectionUsesSharedMemoryCache(conn neatdb.ConnectionConfig, builtDSN stri
 	if identity == "" {
 		identity = conn.Database
 	}
-	return sqliteSharedMemoryCacheIdentity(identity)
+	return identity, true
+}
+
+func connectionUsesSharedMemoryCache(conn neatdb.ConnectionConfig, builtDSN string) bool {
+	identity, supported := sqliteCacheConnectionIdentity(conn, builtDSN)
+	return supported && sqliteSharedMemoryCacheIdentity(identity)
+}
+
+func connectionUsesMemoryCache(conn neatdb.ConnectionConfig, builtDSN string) bool {
+	identity, supported := sqliteCacheConnectionIdentity(conn, builtDSN)
+	if !supported {
+		return false
+	}
+	_, memory, _ := sqliteMemoryCacheIdentity(identity)
+	return memory
+}
+
+func scopedSharedMemoryCacheNamespace(base string, conn neatdb.ConnectionConfig, builtDSN string) string {
+	identity, _ := sqliteCacheConnectionIdentity(conn, builtDSN)
+	name, _, _ := sqliteMemoryCacheIdentity(identity)
+	memoryIdentity := strings.Join([]string{string(conn.Driver), cacheProcessNamespace, name}, "\x00")
+	return "shared-memory:" + cacheNamespaceID(base) + ":" + cacheNamespaceID(memoryIdentity)
 }
 
 func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
@@ -474,7 +519,8 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 			identity = conn.Database
 		}
 		path, options := splitCachePathIdentity(identity)
-		if path == "" || strings.Contains(path, ":memory:") || strings.Contains(identity, "mode=memory") {
+		_, memory, _ := sqliteMemoryCacheIdentity(identity)
+		if path == "" || memory {
 			return "", ""
 		}
 		return string(conn.Driver) + "\x00" + sqliteCacheStoragePath(path), options
@@ -487,7 +533,8 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 			identity = conn.Database
 		}
 		endpoint := tursoCacheEndpoint(identity)
-		if endpoint == "" || strings.Contains(endpoint, ":memory:") || strings.Contains(identity, "mode=memory") {
+		_, memory, _ := sqliteMemoryCacheIdentity(identity)
+		if endpoint == "" || memory {
 			return "", ""
 		}
 		_, options := splitCachePathIdentity(identity)
@@ -545,8 +592,12 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 // UseStableCacheNamespace sets the namespace derived from a physical connection identity when one can be determined.
 func (q *Query) UseStableCacheNamespace(conn neatdb.ConnectionConfig, builtDSN string) bool {
 	q.cacheSharedMemory = connectionUsesSharedMemoryCache(conn, builtDSN)
+	q.cacheMemoryStorage = connectionUsesMemoryCache(conn, builtDSN)
 	storage, lookup := stableConnectionCacheIdentity(conn, builtDSN)
 	if storage == "" {
+		if q.cacheSharedMemory && q.cacheConfiguredNamespace != "" {
+			q.UseCacheNamespace(scopedSharedMemoryCacheNamespace(q.cacheConfiguredNamespace, conn, builtDSN))
+		}
 		return false
 	}
 	q.cacheNamespaceValue = storage
