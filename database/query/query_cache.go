@@ -302,30 +302,49 @@ func parseNativeMySQLCacheDSN(dsn string) (neatdb.ConnectionConfig, bool) {
 		}
 	}
 
-	switch {
-	case hostPart == "" || hostPart == "tcp()":
-		config.Host = "127.0.0.1"
-		config.Port = 3306
-	case strings.HasPrefix(hostPart, "tcp(") && strings.HasSuffix(hostPart, ")"):
-		address := strings.TrimSuffix(strings.TrimPrefix(hostPart, "tcp("), ")")
-		host, portText, err := net.SplitHostPort(address)
-		if err != nil {
-			host = strings.TrimPrefix(strings.TrimSuffix(address, "]"), "[")
-			portText = "3306"
-		}
-		if host == "" {
-			host = "localhost"
-		}
-		port, err := strconv.Atoi(portText)
-		if err != nil {
+	network := hostPart
+	address := ""
+	hasAddress := false
+	if open := strings.IndexByte(hostPart, '('); open >= 0 {
+		if !strings.HasSuffix(hostPart, ")") {
 			return config, false
 		}
-		config.Host = host
-		config.Port = port
-	case strings.HasPrefix(hostPart, "unix(") && strings.HasSuffix(hostPart, ")"):
-		config.Host = "unix:" + strings.TrimSuffix(strings.TrimPrefix(hostPart, "unix("), ")")
+		network = hostPart[:open]
+		address = hostPart[open+1 : len(hostPart)-1]
+		hasAddress = true
+	}
+	if network == "" {
+		network = "tcp"
+	}
+
+	switch network {
+	case "tcp":
+		if !hasAddress || address == "" {
+			config.Host = "127.0.0.1"
+			config.Port = 3306
+		} else {
+			host, portText, err := net.SplitHostPort(address)
+			if err != nil {
+				host = strings.TrimPrefix(strings.TrimSuffix(address, "]"), "[")
+				portText = "3306"
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				return config, false
+			}
+			config.Host = host
+			config.Port = port
+		}
+	case "unix":
+		if !hasAddress || address == "" {
+			address = "/tmp/mysql.sock"
+		}
+		config.Host = "\x00unix\x00" + address
 	default:
-		return config, false
+		if !hasAddress || address == "" {
+			return config, false
+		}
+		config.Host = "\x00" + network + "\x00" + address
 	}
 
 	if question := strings.IndexByte(databaseAndQuery, '?'); question >= 0 {
@@ -436,8 +455,20 @@ func stableConnectionCacheIdentity(conn neatdb.ConnectionConfig, builtDSN string
 		if identity.Host == "" || identity.Database == "" {
 			return "", ""
 		}
+		if identity.Port == 0 {
+			switch conn.Driver {
+			case contractsdb.DriverMysql:
+				identity.Port = 3306
+			case contractsdb.DriverPostgres:
+				identity.Port = 5432
+			case contractsdb.DriverSqlserver:
+				identity.Port = 1433
+			case contractsdb.DriverOracle:
+				identity.Port = 1521
+			}
+		}
 		hostIdentity := strings.ToLower(identity.Host)
-		if strings.HasPrefix(identity.Host, "/") || strings.HasPrefix(identity.Host, "unix:") {
+		if strings.Contains(identity.Host, "\x00") || strings.HasPrefix(identity.Host, "/") || strings.HasPrefix(identity.Host, "unix:") {
 			hostIdentity = identity.Host
 		}
 		storageParts := []string{

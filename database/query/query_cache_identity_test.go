@@ -328,3 +328,35 @@ func TestNativeMySQLIPv6DefaultPortSharesPhysicalIdentity(t *testing.T) {
 		t.Fatal("native mysql IPv6 default port did not match explicit port 3306")
 	}
 }
+
+func TestNativeMySQLNetworkAliasesSharePhysicalIdentity(t *testing.T) {
+	forms := []string{
+		"alice:secret@/app",
+		"alice:secret@tcp/app",
+		"alice:secret@tcp()/app",
+		"alice:secret@tcp(127.0.0.1:3306)/app",
+	}
+	var first string
+	for _, dsn := range forms {
+		storage, _ := stableConnectionCacheIdentity(neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: dsn}, "")
+		if storage == "" {
+			t.Fatalf("native mysql DSN %q did not produce a physical identity", dsn)
+		}
+		if first == "" {
+			first = storage
+		} else if storage != first {
+			t.Fatalf("native mysql DSN %q did not share default identity", dsn)
+		}
+	}
+}
+
+func TestNativeMySQLDefaultUnixSocketSharesPhysicalIdentity(t *testing.T) {
+	implicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@unix/app"}
+	explicit := neatdb.ConnectionConfig{Driver: contractsdb.DriverMysql, Dsn: "alice:secret@unix(/tmp/mysql.sock)/app"}
+
+	implicitStorage, _ := stableConnectionCacheIdentity(implicit, "")
+	explicitStorage, _ := stableConnectionCacheIdentity(explicit, "")
+	if implicitStorage == "" || implicitStorage != explicitStorage {
+		t.Fatal("native mysql default unix socket did not match /tmp/mysql.sock")
+	}
+}
