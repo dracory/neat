@@ -298,3 +298,29 @@ func TestBuildSelectJoinedQuotedTableUsesWholeTableQualifier(t *testing.T) {
 		t.Fatalf("expected whole quoted table qualifier, got %q", sql)
 	}
 }
+
+func TestBuildSelectJoinedQuotedSchemaUsesFullTableQualifier(t *testing.T) {
+	type row struct {
+		ID uint `db:"id"`
+	}
+
+	for _, tc := range []struct {
+		table string
+		want  string
+	}{
+		{`"main"."users"`, `SELECT "main"."users"."id"`},
+		{`"main"."users" AS u`, `SELECT "u"."id"`},
+		{`"main"."users" u`, `SELECT "u"."id"`},
+	} {
+		q := NewQuery(context.TODO(), nil, &FakeDriver{DialectName: "sqlite"}, "", nil, nil)
+		q.table = tc.table
+		q.model = &row{}
+		q.modelExplicit = false
+		q.Join("memberships ON memberships.user_id = users.id")
+
+		sql, _ := NewBuilder(q).BuildSelect()
+		if !strings.Contains(sql, tc.want) {
+			t.Fatalf("expected %s in %q", tc.want, sql)
+		}
+	}
+}

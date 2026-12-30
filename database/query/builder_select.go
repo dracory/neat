@@ -24,34 +24,49 @@ func baseTableQualifier(table string) string {
 	if table == "" || strings.Contains(table, "(") {
 		return ""
 	}
-	if table[0] == '"' || table[0] == '`' {
-		quote := table[0]
-		for i := 1; i < len(table); i++ {
-			if table[i] != quote {
-				continue
+	end := 0
+	for end < len(table) {
+		if table[end] == '"' || table[end] == '`' {
+			quote := table[end]
+			end++
+			closed := false
+			for end < len(table) {
+				if table[end] != quote {
+					end++
+					continue
+				}
+				if end+1 < len(table) && table[end+1] == quote {
+					end += 2
+					continue
+				}
+				end++
+				closed = true
+				break
 			}
-			if i+1 < len(table) && table[i+1] == quote {
-				i++
-				continue
-			}
-			if i+1 == len(table) {
+			if !closed {
 				return table
 			}
-			rest := strings.TrimSpace(table[i+1:])
-			if len(rest) >= 2 && strings.EqualFold(rest[:2], "as") {
-				rest = strings.TrimSpace(rest[2:])
+		} else {
+			for end < len(table) && table[end] != '.' && !strings.ContainsRune(" \t\r\n", rune(table[end])) {
+				end++
 			}
-			return rest
 		}
-		return table
+		if end >= len(table) || table[end] != '.' {
+			break
+		}
+		end++
 	}
-	if idx := indexASCIIFold(table, " AS ", 0); idx >= 0 {
-		return strings.TrimSpace(table[idx+4:])
+	if end == 0 {
+		return ""
 	}
-	if idx := strings.IndexAny(table, " \t\r\n"); idx >= 0 {
-		return strings.TrimSpace(table[idx+1:])
+	rest := strings.TrimSpace(table[end:])
+	if rest == "" {
+		return strings.TrimSpace(table[:end])
 	}
-	return table
+	if len(rest) >= 2 && strings.EqualFold(rest[:2], "as") && (len(rest) == 2 || strings.ContainsRune(" \t\r\n", rune(rest[2]))) {
+		rest = strings.TrimSpace(rest[2:])
+	}
+	return rest
 }
 
 // BuildSelect builds a SELECT query from the query state.
