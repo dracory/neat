@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1714,5 +1715,53 @@ func TestManyToManyLimitSpansLargeRelatedKeySet(t *testing.T) {
 	}
 	if len(users) != 1 || len(users[0].Roles) != 1 || users[0].Roles[0].ID != 501 {
 		t.Fatalf("limit/order was not applied once across the full related key set: %+v", users)
+	}
+}
+
+func TestManyToManyEagerLoadingDeduplicatesEquivalentKeysAcrossBatches(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE accounts (code TEXT COLLATE NOCASE PRIMARY KEY)",
+		"CREATE TABLE roles (code TEXT COLLATE NOCASE PRIMARY KEY, name TEXT)",
+		"CREATE TABLE account_roles (account_code TEXT COLLATE NOCASE NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL)",
+		"INSERT INTO accounts (code) VALUES ('acme')",
+		"INSERT INTO roles (code, name) VALUES ('editor', 'Editor')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+	for i := 0; i < 499; i++ {
+		if _, err := db.Exec("INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', ?)", fmt.Sprintf("filler-%03d", i)); err != nil {
+			t.Fatalf("Failed filler setup: %v", err)
+		}
+	}
+	if _, err := db.Exec("INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'editor')"); err != nil {
+		t.Fatalf("Failed duplicate-key setup: %v", err)
+	}
+
+	type Role struct {
+		Code string `db:"code"`
+		Name string `db:"name"`
+	}
+	type Account struct {
+		Code  string `db:"code"`
+		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:code;relatedKey:code"`
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var accounts []Account
+	if err := q.Model(&Account{}).With("Roles").Find(&accounts); err != nil {
+		t.Fatalf("cross-batch many-to-many eager loading failed: %v", err)
+	}
+	if len(accounts) != 1 || len(accounts[0].Roles) != 1 {
+		t.Fatalf("expected one deduplicated role across key batches, got %+v", accounts)
 	}
 }

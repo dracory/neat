@@ -1488,3 +1488,41 @@ func TestSQLServerRelationBatchSizeUsesRemainingParameterBudget(t *testing.T) {
 		t.Fatalf("expected SQL Server batch size 999 after constraint bindings, got %d", got)
 	}
 }
+
+func TestSQLServerRelationConstraintBindingCountsMatchExpansion(t *testing.T) {
+	binaryArg := make([]byte, 2100)
+	if got := countRelationWhereBindingArgs("payload = ?", []any{binaryArg}, "sqlserver"); got != 1 {
+		t.Fatalf("expected binary equality to count as one binding, got %d", got)
+	}
+	if got := countRelationWhereBindingArgs("id IN (?)", []any{[]any{1, 2, 3}}, "sqlserver"); got != 3 {
+		t.Fatalf("expected expanded IN list to count once per element, got %d", got)
+	}
+}
+
+func TestRelationColumnReferenceUsesDerivedTableAlias(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	q.Table("(SELECT * FROM posts) p")
+	if got := relationColumnReference(q, "user_id"); got != "p.user_id" {
+		t.Fatalf("expected derived table alias reference, got %q", got)
+	}
+	q.Table("(SELECT * FROM posts)")
+	if got := relationColumnReference(q, "user_id"); got != "user_id" {
+		t.Fatalf("expected unqualified reference without a derived table alias, got %q", got)
+	}
+}
+
+func TestOracleJoinedDerivedTableMembershipUsesAlias(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("(SELECT * FROM posts) p").(*Query).Select("*").(*Query)
+	relatedQuery.Join("labels ON labels.post_id = p.id")
+	prependRelationMembership(relatedQuery, "user_id", []any{1})
+	qualifyRelationWildcardSelect(relatedQuery)
+
+	querySQL, _ := NewBuilder(relatedQuery).BuildSelect()
+	if !strings.Contains(querySQL, `"P"."USER_ID"`) {
+		t.Fatalf("expected derived-table alias membership column, got %s", querySQL)
+	}
+	if strings.Contains(querySQL, `(SELECT * FROM POSTS) P"."USER_ID"`) {
+		t.Fatalf("membership column used derived table SQL as a qualifier: %s", querySQL)
+	}
+}

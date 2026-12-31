@@ -363,19 +363,27 @@ func relationBatchSizeForValues(q *Query, values []any) int {
 }
 
 func countRelationBindingArgs(args []any) int {
-	count := 0
-	for _, arg := range args {
-		if slice, ok := toAnySlice(arg); ok {
-			count += len(slice)
-		} else {
-			count++
+	return len(args)
+}
+
+func countRelationWhereBindingArgs(query string, args []any, dialect string) int {
+	if len(args) == 1 {
+		if slice, ok := toAnySlice(args[0]); ok {
+			placeholders := make([]string, len(slice))
+			for i := range slice {
+				placeholders[i] = "?"
+			}
+			if _, expanded := expandInPlaceholders(query, placeholders, dialect); expanded {
+				return len(slice)
+			}
 		}
 	}
-	return count
+	return countRelationBindingArgs(args)
 }
 
 func countRelationQueryBindings(q *Query) int {
 	count := len(q.tableArgs)
+	dialect := scanDialect(q)
 	for _, selected := range q.selects {
 		count += countRelationBindingArgs(selected.args)
 	}
@@ -383,10 +391,10 @@ func countRelationQueryBindings(q *Query) int {
 		count += countRelationBindingArgs(join.args)
 	}
 	for _, where := range q.wheres {
-		count += countRelationBindingArgs(where.args)
+		count += countRelationWhereBindingArgs(where.query, where.args, dialect)
 	}
 	for _, having := range q.havings {
-		count += countRelationBindingArgs(having.args)
+		count += countRelationWhereBindingArgs(having.query, having.args, dialect)
 	}
 	return count
 }
@@ -446,14 +454,68 @@ func relationSupportsKeyInputJoin(q *Query) bool {
 }
 
 func relationRowQualifier(table string) string {
+	table = strings.TrimSpace(table)
 	qualifier := baseTableQualifier(table)
 	if qualifier == "" {
+		qualifier = derivedTableAlias(table)
+	}
+	if qualifier == "" {
+		if strings.Contains(table, "(") {
+			return ""
+		}
 		qualifier = table
 	}
 	if index := strings.LastIndex(qualifier, "."); index >= 0 {
 		qualifier = qualifier[index+1:]
 	}
 	return strings.TrimSpace(qualifier)
+}
+
+func derivedTableAlias(table string) string {
+	table = strings.TrimSpace(table)
+	if !strings.HasPrefix(table, "(") {
+		return ""
+	}
+	depth := 0
+	end := -1
+	for i := 0; i < len(table); i++ {
+		switch table[i] {
+		case '\'', '"', '`':
+			quote := table[i]
+			i++
+			for i < len(table) {
+				if table[i] != quote {
+					i++
+					continue
+				}
+				if i+1 < len(table) && table[i+1] == quote {
+					i += 2
+					continue
+				}
+				break
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = i
+				i = len(table)
+			}
+		}
+	}
+	if end < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(table[end+1:])
+	if len(rest) >= 2 && strings.EqualFold(rest[:2], "as") && (len(rest) == 2 || strings.ContainsRune(" \t\r\n", rune(rest[2]))) {
+		rest = strings.TrimSpace(rest[2:])
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], "\"`")
 }
 
 func relationQualifiedColumn(q *Query, column string) string {
@@ -1239,12 +1301,19 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		return err
 	}
 
+	keyIndexByIdentity := make(map[string]int)
+	for index, value := range relatedIDs {
+		identity := relationKeyIdentity(value)
+		if _, exists := keyIndexByIdentity[identity]; !exists {
+			keyIndexByIdentity[identity] = index
+		}
+	}
 	type orderedRow struct {
-		key        string
-		rawKey     string
-		ordinal    int
-		hasOrdinal bool
-		value      reflect.Value
+		key      string
+		rawKey   string
+		keyIndex int
+		value    reflect.Value
+		ordinal  bool
 	}
 	orderedRows := make([]orderedRow, 0, len(rows))
 	for _, row := range rows {
@@ -1252,8 +1321,8 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		if rawKey == "" {
 			rawKey = row.keyIdentity
 		}
-		ordinal, hasOrdinal := relationKeyOrdinal(row.key)
-		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, rawKey: rawKey, ordinal: ordinal, hasOrdinal: hasOrdinal, value: row.value})
+		_, hasOrdinal := relationKeyOrdinal(row.key)
+		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, rawKey: rawKey, keyIndex: keyIndexByIdentity[row.keyIdentity], value: row.value, ordinal: hasOrdinal})
 	}
 
 	for i, parent := range parents {
@@ -1263,18 +1332,22 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		}
 		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
 		parentMembership := membership[parentKeys.parentKeys[i]]
-		firstOrdinalByRawKey := make(map[string]int)
+		firstKeyIndexByRawKey := make(map[string]int)
+		for _, row := range orderedRows {
+			if !row.ordinal || !parentMembership[row.key] {
+				continue
+			}
+			firstKeyIndex, exists := firstKeyIndexByRawKey[row.rawKey]
+			if !exists || row.keyIndex < firstKeyIndex {
+				firstKeyIndexByRawKey[row.rawKey] = row.keyIndex
+			}
+		}
 		for _, row := range orderedRows {
 			if !parentMembership[row.key] {
 				continue
 			}
-			if row.hasOrdinal {
-				firstOrdinal, exists := firstOrdinalByRawKey[row.rawKey]
-				if !exists {
-					firstOrdinalByRawKey[row.rawKey] = row.ordinal
-				} else if row.ordinal != firstOrdinal {
-					continue
-				}
+			if row.ordinal && row.keyIndex != firstKeyIndexByRawKey[row.rawKey] {
+				continue
 			}
 			slice = appendRelationRow(slice, row.value)
 		}
