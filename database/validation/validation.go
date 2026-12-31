@@ -195,7 +195,7 @@ func (v *Validator) Validate(data any, groups ...string) error {
 		}
 	}
 
-	fieldErrors := validateStruct(value, "", groupSet, rules, translations, locale, make(map[visitKey]bool))
+	fieldErrors := validateStruct(value, "", groupSet, rules, translations, locale, true, make(map[visitKey]bool))
 	if len(fieldErrors) == 0 {
 		if selfValidator, ok := data.(SelfValidator); ok {
 			if err := selfValidator.Validate(); err != nil {
@@ -228,7 +228,7 @@ func (v *Validator) snapshot() (map[string]RuleFunc, map[string]map[string]strin
 	return rules, translations, v.locale
 }
 
-func validateStruct(value reflect.Value, prefix string, groups map[string]bool, rules map[string]RuleFunc, translations map[string]map[string]string, locale string, seen map[visitKey]bool) []FieldError {
+func validateStruct(value reflect.Value, prefix string, groups map[string]bool, rules map[string]RuleFunc, translations map[string]map[string]string, locale string, baseActive bool, seen map[visitKey]bool) []FieldError {
 	value = dereference(value)
 	if !value.IsValid() || value.Kind() != reflect.Struct {
 		return nil
@@ -256,9 +256,17 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 			fieldName = prefix + "." + fieldName
 		}
 
-		tagErrors, omitted := validateRuleTag(structField.Tag.Get("validate"), fieldName, fieldValue, rules, translations, locale)
-		result = append(result, tagErrors...)
+		childBaseActive := baseActive
+		if baseActive {
+			tagErrors, baseOmitted := validateRuleTag(structField.Tag.Get("validate"), fieldName, fieldValue, rules, translations, locale)
+			result = append(result, tagErrors...)
+			childBaseActive = !baseOmitted
+		}
 
+		childGroups := make(map[string]bool, len(groups))
+		for group := range groups {
+			childGroups[group] = true
+		}
 		groupNames := make([]string, 0, len(groups))
 		for group := range groups {
 			groupNames = append(groupNames, group)
@@ -267,11 +275,13 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 		for _, group := range groupNames {
 			tagErrors, groupOmitted := validateRuleTag(structField.Tag.Get("validate_"+group), fieldName, fieldValue, rules, translations, locale)
 			result = append(result, tagErrors...)
-			omitted = omitted || groupOmitted
+			if groupOmitted {
+				delete(childGroups, group)
+			}
 		}
 
-		if isNestedStruct(fieldValue) && !omitted {
-			result = append(result, validateStruct(fieldValue, fieldName, groups, rules, translations, locale, seen)...)
+		if isNestedStruct(fieldValue) && (childBaseActive || len(childGroups) > 0) {
+			result = append(result, validateStruct(fieldValue, fieldName, childGroups, rules, translations, locale, childBaseActive, seen)...)
 		}
 	}
 	return result
@@ -281,7 +291,7 @@ func validateRuleTag(tag string, fieldName string, fieldValue reflect.Value, rul
 	result := make([]FieldError, 0)
 	for _, definition := range parseTagRules(tag) {
 		if definition.name == "omitempty" {
-			if !requiredRule(fieldValueInterface(fieldValue), "") {
+			if isEmptyValue(fieldValue) {
 				return result, true
 			}
 			continue

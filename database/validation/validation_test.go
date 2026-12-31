@@ -363,3 +363,56 @@ func TestOmitEmptyStillValidatesPartialNestedStruct(t *testing.T) {
 		t.Fatalf("expected partial address child error, got %#v", errs)
 	}
 }
+
+func TestGroupOmitEmptyDoesNotSuppressBaseNestedRules(t *testing.T) {
+	type address struct {
+		Postcode string `validate:"required"`
+	}
+	type input struct {
+		Address address `validate_update:"omitempty"`
+	}
+
+	errs := validationErrors(t, Validate(&input{}, "update"))
+	if !errs.Has("address.postcode") {
+		t.Fatalf("expected base nested rule to remain active, got %#v", errs)
+	}
+}
+
+func TestBaseOmitEmptyDoesNotSuppressGroupNestedRules(t *testing.T) {
+	type address struct {
+		Postcode string `validate_create:"required"`
+	}
+	type input struct {
+		Address address `validate:"omitempty"`
+	}
+
+	if err := Validate(&input{}); err != nil {
+		t.Fatalf("expected base validation to omit address, got %v", err)
+	}
+	errs := validationErrors(t, Validate(&input{}, "create"))
+	if !errs.Has("address.postcode") {
+		t.Fatalf("expected create-group nested rule to remain active, got %#v", errs)
+	}
+}
+
+type unexportedAddress struct {
+	Postcode string `validate:"required"`
+	City     string
+}
+
+func TestOmitEmptyUnexportedEmbeddedStruct(t *testing.T) {
+	type input struct {
+		unexportedAddress `validate:"omitempty"`
+	}
+
+	if err := Validate(&input{}); err != nil {
+		t.Fatalf("expected zero unexported embedding to be omitted, got %v", err)
+	}
+
+	model := &input{}
+	model.City = "London"
+	errs := validationErrors(t, Validate(model))
+	if !errs.Has("unexported_address.postcode") {
+		t.Fatalf("expected populated embedding child error, got %#v", errs)
+	}
+}

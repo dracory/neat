@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
-	"time"
 	"unicode"
 )
 
@@ -21,32 +20,31 @@ func requiredRule(value any, _ string) bool {
 	if value == nil {
 		return false
 	}
-	v := dereference(reflect.ValueOf(value))
+	return !isEmptyValue(reflect.ValueOf(value))
+}
+
+func isEmptyValue(value reflect.Value) bool {
+	v := dereference(value)
 	if !v.IsValid() {
-		return false
-	}
-	if t, ok := v.Interface().(time.Time); ok {
-		return !t.IsZero()
+		return true
 	}
 	switch v.Kind() {
 	case reflect.String, reflect.Array, reflect.Slice, reflect.Map, reflect.Chan:
-		return v.Len() > 0
+		return v.Len() == 0
 	case reflect.Bool:
-		return v.Bool()
+		return !v.Bool()
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return v.Int() != 0
+		return v.Int() == 0
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return v.Uint() != 0
+		return v.Uint() == 0
 	case reflect.Float32, reflect.Float64:
-		return v.Float() != 0
+		return v.Float() == 0
 	case reflect.Complex64, reflect.Complex128:
-		return v.Complex() != 0
-	case reflect.Interface:
-		return !v.IsNil()
-	case reflect.Pointer:
-		return !v.IsNil()
+		return v.Complex() == 0
+	case reflect.Interface, reflect.Pointer:
+		return v.IsNil()
 	}
-	return !v.IsZero()
+	return v.IsZero()
 }
 
 func emailRule(value any, _ string) bool {
