@@ -219,3 +219,19 @@ func TestStructuredError_ImplementsContractsErrorInterface(t *testing.T) {
 		t.Error("Error message should not be empty")
 	}
 }
+
+func TestErrorArgsDoesNotMutateBaseError(t *testing.T) {
+	base := New("value %s")
+	first := base.Args("first")
+	second := base.Args("second")
+
+	if first.Error() != "value first" {
+		t.Fatalf("unexpected first error: %s", first.Error())
+	}
+	if second.Error() != "value second" {
+		t.Fatalf("unexpected second error: %s", second.Error())
+	}
+	if base.Error() != "value %s" {
+		t.Fatalf("base error mutated: %s", base.Error())
+	}
+}

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Validation - Neat ORM Documentation</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #333; max-width: 800px; margin: 0 auto; padding: 2rem; }
+        a { color: #3498db; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .back-link { display: inline-block; margin-bottom: 2rem; color: #666; }
+        h1 { color: #2c3e50; border-bottom: 2px solid #eee; padding-bottom: 0.5rem; }
+        h2 { color: #34495e; margin-top: 2rem; border-bottom: 1px solid #eee; padding-bottom: 0.3rem; }
+        pre { background: #f8f9fa; padding: 1rem; border-radius: 4px; overflow-x: auto; border: 1px solid #e9ecef; }
+        code { background: #f8f9fa; padding: 0.2rem 0.4rem; border-radius: 3px; font-family: "SF Mono", Monaco, Inconsolata, "Fira Code", monospace; font-size: 0.9em; }
+        pre code { background: none; padding: 0; }
+        table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+        th, td { border: 1px solid #e9ecef; padding: 0.6rem; text-align: left; }
+        th { background: #f8f9fa; }
+        .footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #eee; color: #999; font-size: 0.85rem; text-align: center; }
+    </style>
+</head>
+<body>
+    <a href="index.html" class="back-link">&#8592; Back to Index</a>
+
+    <h1>Validation</h1>
+
+    <p>Neat provides built-in model validation through <code>validate</code> struct tags and the query-level <code>Validate</code> method.</p>
+
+    <h2>Quick Start</h2>
+
+    <pre><code>type User struct {
+    ID    uint
+    Name  string `validate:"required,min=3,max=50"`
+    Email string `validate:"required,email"`
+    Age   int    `validate:"min=18,max=120"`
+}
+
+user := User{Name: "Jo", Email: "invalid", Age: 12}
+if err := db.Query().Model(&amp;user).Validate(); err != nil {
+    var validationErrors validation.Errors
+    if errors.As(err, &amp;validationErrors) {
+        for _, fieldError := range validationErrors {
+            fmt.Println(fieldError.Message)
+        }
+    }
+}</code></pre>
+
+    <h2>Built-in Rules</h2>
+
+    <table>
+        <tr><th>Rule</th><th>Meaning</th></tr>
+        <tr><td><code>required</code></td><td>value must be non-zero and non-empty</td></tr>
+        <tr><td><code>email</code></td><td>string must be a valid email address</td></tr>
+        <tr><td><code>url</code></td><td>string must be a valid absolute URL</td></tr>
+        <tr><td><code>min=n</code></td><td>minimum numeric value or length</td></tr>
+        <tr><td><code>max=n</code></td><td>maximum numeric value or length</td></tr>
+        <tr><td><code>len=n</code></td><td>exact numeric value or length</td></tr>
+        <tr><td><code>numeric</code></td><td>value must be numeric</td></tr>
+        <tr><td><code>alpha</code></td><td>string must contain ASCII letters only</td></tr>
+        <tr><td><code>alphanumeric</code></td><td>string must contain ASCII letters and numbers only</td></tr>
+        <tr><td><code>omitempty</code></td><td>skip remaining rules when the value is empty</td></tr>
+    </table>
+
+    <h2>Validation Groups</h2>
+
+    <p>Rules in <code>validate</code> always run. Group-specific rules use <code>validate_&lt;group&gt;</code> tags and run only when that group is requested.</p>
+
+    <pre><code>type User struct {
+    Name     string `validate:"required"`
+    Password string `validate_create:"required,min=8"`
+}
+
+// Runs only the base rules.
+err := db.Query().Model(&amp;user).Validate()
+
+// Runs base rules plus create-group rules.
+err = db.Query().Model(&amp;user).Validate("create")</code></pre>
+
+    <h2>Custom Rules</h2>
+
+    <pre><code>err := validation.RegisterRule("starts_with_x", func(value any, param string) bool {
+    text, ok := value.(string)
+    return ok &amp;&amp; strings.HasPrefix(text, "x")
+})</code></pre>
+
+    <p>Registered rules can then be used in tags:</p>
+
+    <pre><code>type Input struct {
+    Code string `validate:"starts_with_x"`
+}</code></pre>
+
+    <h2>Localization</h2>
+
+    <pre><code>validation.RegisterTranslations("fr", map[string]string{
+    "required": "{field} est obligatoire",
+})
+validation.SetLocale("fr")</code></pre>
+
+    <p>Message templates support <code>{field}</code> and <code>{param}</code> placeholders. Unknown locales fall back to English.</p>
+
+    <h2>Custom Model Validation</h2>
+
+    <p>A model can implement <code>Validate() error</code> to add validation logic after tag validation succeeds:</p>
+
+    <pre><code>func (u *User) Validate() error {
+    if u.Name == "admin" {
+        return errors.New("name is reserved")
+    }
+    return nil
+}</code></pre>
+
+    <h2>Error Inspection</h2>
+
+    <p>Validation failures return <code>validation.Errors</code>, a slice of structured <code>FieldError</code> values with field, rule, parameter, message, and optional underlying custom error.</p>
+
+    <pre><code>var errs validation.Errors
+if errors.As(err, &amp;errs) {
+    if errs.Has("email") {
+        // Handle email errors.
+    }
+    emailErrors := errs.For("email")
+}</code></pre>
+
+    <p>Field names prefer the <code>db</code>, <code>neat</code>, or <code>gorm:"column:..."</code> column name, then the JSON tag name, then a snake_case Go field name. Nested structs are validated recursively with dotted field names.</p>
+
+    <div class="footer">Neat ORM Documentation</div>
+</body>
+</html>

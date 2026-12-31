@@ -1,0 +1,215 @@
+package validation
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+type validatedUser struct {
+	Name     string `validate:"required,min=3,max=50" json:"name"`
+	Email    string `validate:"required,email" json:"email"`
+	Age      int    `validate:"min=18,max=120" json:"age"`
+	Password string `validate_create:"required,min=8" json:"password"`
+	Nickname string `validate:"omitempty,alpha" json:"nickname"`
+}
+
+func validationErrors(t *testing.T, err error) Errors {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	var result Errors
+	if !errors.As(err, &result) {
+		t.Fatalf("expected Errors, got %T: %v", err, err)
+	}
+	return result
+}
+
+func TestValidateStructTags(t *testing.T) {
+	user := validatedUser{Name: "Jo", Email: "invalid", Age: 12}
+	errs := validationErrors(t, Validate(&user))
+
+	if !errs.Has("name") {
+		t.Fatalf("expected name error in %#v", errs)
+	}
+	if !errs.Has("email") {
+		t.Fatalf("expected email error in %#v", errs)
+	}
+	if !errs.Has("age") {
+		t.Fatalf("expected age error in %#v", errs)
+	}
+	if errs.Has("password") {
+		t.Fatalf("grouped password rule should not run without group: %#v", errs)
+	}
+	if strings.Contains(Validate(&user).Error(), "password") {
+		t.Fatalf("unexpected password message: %v", Validate(&user))
+	}
+}
+
+func TestValidateValidModel(t *testing.T) {
+	user := validatedUser{Name: "John", Email: "john@example.com", Age: 30}
+	if err := Validate(&user); err != nil {
+		t.Fatalf("expected valid model, got %v", err)
+	}
+}
+
+func TestValidateGroup(t *testing.T) {
+	user := validatedUser{Name: "John", Email: "john@example.com", Age: 30}
+	errs := validationErrors(t, Validate(&user, "create"))
+	if !errs.Has("password") {
+		t.Fatalf("expected password error in %#v", errs)
+	}
+
+	user.Password = "long-enough"
+	if err := Validate(&user, "create"); err != nil {
+		t.Fatalf("expected valid create group, got %v", err)
+	}
+}
+
+func TestValidateOmitEmpty(t *testing.T) {
+	user := validatedUser{Name: "John", Email: "john@example.com", Age: 30, Nickname: "abc123"}
+	errs := validationErrors(t, Validate(&user))
+	if !errs.Has("nickname") {
+		t.Fatalf("expected nickname error in %#v", errs)
+	}
+
+	user.Nickname = ""
+	if err := Validate(&user); err != nil {
+		t.Fatalf("expected empty nickname to be omitted, got %v", err)
+	}
+}
+
+func TestRegisterRuleAndTranslations(t *testing.T) {
+	validator := New()
+	if err := validator.RegisterRule("starts_with_x", func(value any, _ string) bool {
+		text, ok := value.(string)
+		return ok && strings.HasPrefix(text, "x")
+	}); err != nil {
+		t.Fatalf("RegisterRule failed: %v", err)
+	}
+	validator.RegisterTranslations("en", map[string]string{
+		"starts_with_x": "{field} must start with x",
+	})
+
+	type input struct {
+		Code string `validate:"starts_with_x"`
+	}
+	errs := validationErrors(t, validator.Validate(&input{Code: "abc"}))
+	if got := errs[0].Message; got != "code must start with x" {
+		t.Fatalf("unexpected custom message %q", got)
+	}
+	if err := validator.Validate(&input{Code: "xabc"}); err != nil {
+		t.Fatalf("expected custom rule to pass, got %v", err)
+	}
+}
+
+func TestLocaleFallbackAndCustomLocale(t *testing.T) {
+	validator := New()
+	validator.RegisterTranslations("fr", map[string]string{"required": "{field} est obligatoire"})
+	validator.SetLocale("fr")
+
+	type input struct {
+		Name string `validate:"required"`
+	}
+	errs := validationErrors(t, validator.Validate(&input{}))
+	if got := errs[0].Message; got != "name est obligatoire" {
+		t.Fatalf("unexpected localized message %q", got)
+	}
+}
+
+type selfValidatingModel struct {
+	Name string `validate:"required"`
+}
+
+func (m *selfValidatingModel) Validate() error {
+	if m.Name == "reserved" {
+		return errors.New("name is reserved")
+	}
+	return nil
+}
+
+func TestSelfValidator(t *testing.T) {
+	model := &selfValidatingModel{Name: "reserved"}
+	errs := validationErrors(t, Validate(model))
+	if len(errs) != 1 || errs[0].Rule != "custom" {
+		t.Fatalf("expected custom error, got %#v", errs)
+	}
+}
+
+func TestValidateRejectsInvalidData(t *testing.T) {
+	if err := Validate(nil); err == nil {
+		t.Fatal("expected nil data error")
+	}
+	if err := Validate(map[string]string{}); err == nil {
+		t.Fatal("expected non-struct data error")
+	}
+}
+
+func TestNestedStructValidation(t *testing.T) {
+	type profile struct {
+		DisplayName string `validate:"required"`
+	}
+	type input struct {
+		Profile profile
+	}
+	errs := validationErrors(t, Validate(&input{}))
+	if !errs.Has("profile.display_name") {
+		t.Fatalf("expected nested field error, got %#v", errs)
+	}
+}
+
+func TestNestedValidationDoesNotRecurseForever(t *testing.T) {
+	type node struct {
+		Name string `validate:"required"`
+		Next *node
+	}
+	root := &node{Name: "root"}
+	root.Next = root
+
+	if err := Validate(root); err != nil {
+		t.Fatalf("expected cyclic valid model to finish validation, got %v", err)
+	}
+}
+
+func TestStringMinMeasuresLengthNotNumericValue(t *testing.T) {
+	type input struct {
+		Code string `validate:"min=3"`
+	}
+	errs := validationErrors(t, Validate(&input{Code: "20"}))
+	if !errs.Has("code") {
+		t.Fatalf("expected code length error, got %#v", errs)
+	}
+}
+
+func TestFieldLabelPrefersDatabaseTags(t *testing.T) {
+	type input struct {
+		Name string `db:"display_name" validate:"required"`
+	}
+	errs := validationErrors(t, Validate(&input{}))
+	if !errs.Has("display_name") {
+		t.Fatalf("expected database tag field name, got %#v", errs)
+	}
+}
+
+func TestStringRulesSupportPointers(t *testing.T) {
+	email := "john@example.com"
+	type input struct {
+		Email *string `validate:"required,email"`
+	}
+	if err := Validate(&input{Email: &email}); err != nil {
+		t.Fatalf("expected pointer email to pass, got %v", err)
+	}
+}
+
+func TestErrorsUnwrapsFieldErrors(t *testing.T) {
+	model := &selfValidatingModel{Name: "reserved"}
+	err := Validate(model)
+	var fieldError FieldError
+	if !errors.As(err, &fieldError) {
+		t.Fatalf("expected FieldError in unwrap chain: %T", err)
+	}
+	if fieldError.Rule != "custom" {
+		t.Fatalf("unexpected field error: %#v", fieldError)
+	}
+}

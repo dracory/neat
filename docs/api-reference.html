@@ -299,6 +299,7 @@ const No  = "no"</code></pre>
 
     <ul class="method-list">
         <li><code>Update(column any, value ...any) error</code> - Update records (supports map or column/value)</li>
+        <li><code>Validate(groups ...string) error</code> - Validate the configured model using validate struct tags</li>
         <li><code>UpdateOrCreate(dest any, attributes any, values any) error</code> - Update or create</li>
         <li><code>Increment(column string, amount ...any) error</code> - Increment column value</li>
         <li><code>Decrement(column string, amount ...any) error</code> - Decrement column value</li>

@@ -12,6 +12,7 @@ A powerful and elegant ORM (Object-Relational Mapping) library for Go, designed 
 - **Query Builder**: Fluent and intuitive query building interface
 - **Query Caching**: TTL-backed query result caching with pluggable backends, automatic table invalidation, and tag-based bulk invalidation
 - **ORM**: Full ORM support with models and relationships
+- **Validation**: Built-in model validation with struct tags, validation groups, custom rules, and localized error messages
 - **Schema Builder**: Database schema creation and modification
 - **Migrations**: Complete database migration system with the `Migrator` package, schema builder, rollback support, and automatic tracking (major advantage over most Go ORMs)
 - **Seeders**: Database seeding for test and initial data
@@ -128,6 +129,24 @@ db, err := neat.New(config)
 ### Models
 
 Neat maps Go structs to database tables using struct tags. For detailed information on table names, column names, and tag priority, see [Models Documentation](./docs/models.html).
+
+### Model Validation
+
+```go
+type User struct {
+    ID    uint
+    Name  string `validate:"required,min=3,max=50"`
+    Email string `validate:"required,email"`
+    Age   int    `validate:"min=18,max=120"`
+}
+
+user := User{Name: "John", Email: "invalid", Age: 30}
+if err := db.Query().Model(&user).Validate(); err != nil {
+    // err is validation.Errors with user-friendly field messages
+}
+```
+
+See [Validation Documentation](./docs/validation.html) for validation groups, custom rules, localization, and structured errors.
 
 ### Creating Records
 
