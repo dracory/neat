@@ -9,8 +9,11 @@ import (
 // Get retrieves all records matching the query.
 func (q *Query) Get(dest any) error {
 	defer q.resetStatement()
-	// Resolve the table from the destination when .Model()/.Table() was not called
-	q.inferTableFromValue(dest)
+	// Resolve the table from the destination when .Model()/.Table() was not called.
+	// Positional row containers are execution targets, not models.
+	if _, positional := dest.(*positionalRows); !positional {
+		q.inferTableFromValue(dest)
+	}
 	q = q.applyScopes()
 	// Check for build errors from query construction
 	if q.buildError != nil {
@@ -107,6 +110,15 @@ func (q *Query) GetAsVar() ([]any, error) {
 	var result []any
 	err := q.Get(&result)
 	return result, err
+}
+
+// GetPositionalRows retrieves all records as positional values alongside the
+// result column labels. Unlike GetAsVar, duplicate column labels do not cause
+// values to overwrite one another.
+func (q *Query) GetPositionalRows() ([]string, [][]any, error) {
+	var result positionalRows
+	err := q.Get(&result)
+	return result.Columns, result.Rows, err
 }
 
 // AllAsVar is an alias for GetAsVar, providing Django-style syntax.

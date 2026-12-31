@@ -126,9 +126,9 @@ func TestCreateUsersMigration(t *testing.T) {
     assert.SchemaSnapshot(t, migration)
 }</code></pre>
 
-    <p><code>QuerySnapshot</code> executes the query and captures generated SQL plus result rows. <code>SchemaSnapshot</code> runs <code>migration.Up()</code> against the migration's injected schema and captures table, column, index, foreign-key, and view metadata. Use an isolated test database for migration snapshots.</p>
+    <p><code>QuerySnapshot</code> executes the query and captures generated SQL, column labels, and positional result rows so duplicate labels in joined queries are preserved. <code>SchemaSnapshot</code> runs <code>migration.Up()</code> against the migration's injected schema and captures table, column, index, foreign-key, and view metadata. Use an isolated test database for migration snapshots.</p>
 
-    <p>Snapshots are deterministic JSON files stored in <code>testdata/snapshots</code> and named after the test. Create or refresh them locally:</p>
+    <p>Snapshots are deterministic JSON files stored in <code>testdata/snapshots</code> with collision-resistant names derived from the test. Create or refresh them locally:</p>
 
     <pre><code>UPDATE_SNAPSHOTS=true go test ./...</code></pre>
 

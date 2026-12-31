@@ -3,7 +3,6 @@ package assert
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,17 +31,18 @@ func TestQuerySnapshot(t *testing.T) {
 	t.Setenv(UpdateSnapshotsEnv, "false")
 	QuerySnapshot(t, snapshotUserQuery(db), WithSnapshotDirectory(directory), WithSnapshotName("users"))
 
-	path := filepath.Join(directory, "TestQuerySnapshot_users.snap.json")
+	path := snapshotPathForNames("TestQuerySnapshot", "users", directory)
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("failed to read query snapshot: %v", err)
 	}
 
 	var payload struct {
-		Version int              `json:"version"`
-		Kind    string           `json:"kind"`
-		SQL     string           `json:"sql"`
-		Rows    []map[string]any `json:"rows"`
+		Version int      `json:"version"`
+		Kind    string   `json:"kind"`
+		SQL     string   `json:"sql"`
+		Columns []string `json:"columns"`
+		Rows    [][]any  `json:"rows"`
 	}
 	if err := json.Unmarshal(contents, &payload); err != nil {
 		t.Fatalf("failed to decode query snapshot: %v", err)
@@ -53,8 +53,50 @@ func TestQuerySnapshot(t *testing.T) {
 	if !strings.Contains(payload.SQL, "SELECT") || !strings.Contains(payload.SQL, "users") {
 		t.Fatalf("snapshot SQL does not describe the users query: %q", payload.SQL)
 	}
-	if len(payload.Rows) != 1 || payload.Rows[0]["name"] != "Ada" {
-		t.Fatalf("unexpected snapshot rows: %#v", payload.Rows)
+	nameIndex := -1
+	for i, column := range payload.Columns {
+		if column == "name" {
+			nameIndex = i
+			break
+		}
+	}
+	if len(payload.Rows) != 1 || nameIndex == -1 || payload.Rows[0][nameIndex] != "Ada" {
+		t.Fatalf("unexpected snapshot rows: columns=%#v rows=%#v", payload.Columns, payload.Rows)
+	}
+}
+
+func TestQuerySnapshotPreservesDuplicateColumnLabels(t *testing.T) {
+	db := newSnapshotTestDatabase(t)
+	seedSnapshotUsers(t, db)
+	if _, err := db.Query().Exec("CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL)"); err != nil {
+		t.Fatalf("failed to create posts table: %v", err)
+	}
+	if _, err := db.Query().Exec("INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First post')"); err != nil {
+		t.Fatalf("failed to seed posts: %v", err)
+	}
+	directory := t.TempDir()
+	t.Setenv(UpdateSnapshotsEnv, "true")
+
+	query := db.Query().Table("users").Join("posts ON users.id = posts.user_id").OrderBy("users.id", "asc")
+	QuerySnapshot(t, query, WithSnapshotDirectory(directory), WithSnapshotName("join"))
+
+	path := snapshotPathForNames("TestQuerySnapshotPreservesDuplicateColumnLabels", "join", directory)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read join snapshot: %v", err)
+	}
+	var payload struct {
+		Columns []string `json:"columns"`
+		Rows    [][]any  `json:"rows"`
+	}
+	if err := json.Unmarshal(contents, &payload); err != nil {
+		t.Fatalf("failed to decode join snapshot: %v", err)
+	}
+	if len(payload.Columns) < 3 || payload.Columns[0] != "id" || payload.Columns[2] != "id" {
+		t.Fatalf("expected duplicate id columns, got %#v", payload.Columns)
+	}
+	if len(payload.Rows) != 1 || len(payload.Rows[0]) < 3 || payload.Rows[0][0] != float64(1) || payload.Rows[0][2] != float64(10) {
+		t.Fatalf("expected positional duplicate column values, got %#v", payload.Rows)
 	}
 }
 

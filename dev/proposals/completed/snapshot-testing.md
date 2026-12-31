@@ -30,12 +30,12 @@ assert.SchemaSnapshot(t, migration)
 
 ## Implemented
 
-- `support/assert.QuerySnapshot` executes a query, captures the generated SQL plus result rows, and compares them with a deterministic JSON snapshot.
+- `support/assert.QuerySnapshot` executes a query, captures the generated SQL, column labels, and positional result rows, and compares them with a deterministic JSON snapshot. Positional rows preserve duplicate column labels in joined queries.
 - `support/assert.SchemaSnapshot` runs `migration.Up()` against the migration's injected schema, introspects tables, columns, indexes, foreign keys, and views, and compares the deterministic metadata with a JSON snapshot.
-- Snapshots are stored under `testdata/snapshots` by default. File names are derived from sanitised test names and can be customised with `assert.WithSnapshotName`; the directory can be customised with `assert.WithSnapshotDirectory`.
+- Snapshots are stored under `testdata/snapshots` by default. File names use sanitised readable test names plus a collision-resistant hash of the exact test/snapshot identity; names can be customised with `assert.WithSnapshotName`, and the directory can be customised with `assert.WithSnapshotDirectory`.
 - Snapshot JSON is stable and versioned. Tables, indexes, foreign keys, and views are sorted where database order is not semantically important; column order is preserved because it is part of the schema.
 - `UPDATE_SNAPSHOTS=true` (or `1`/`yes`) creates and refreshes snapshots. Without that variable, assertions are read-only, so CI fails on missing or outdated snapshots.
-- Unit coverage exercises query snapshots, schema snapshots, missing snapshots, mismatches, updates, stable naming, and deterministic schema metadata.
+- Unit coverage exercises query snapshots, schema snapshots, missing snapshots, mismatches, updates, collision-resistant naming, duplicate column labels, physical prefixed tables, schema-qualified metadata lookup, and deterministic schema metadata.
 
 ## Usage
 

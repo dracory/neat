@@ -822,7 +822,7 @@ func TestCreateUsersMigration(t *testing.T) {
 }
 ```
 
-`QuerySnapshot` captures generated SQL and result rows. `SchemaSnapshot` runs `migration.Up()` against its injected schema and captures table, column, index, foreign-key, and view metadata, so use an isolated test database. Snapshots are deterministic JSON files stored in `testdata/snapshots` and named after the test.
+`QuerySnapshot` captures generated SQL, column labels, and positional result rows so duplicate labels in joined queries are preserved. `SchemaSnapshot` runs `migration.Up()` against its injected schema and captures table, column, index, foreign-key, and view metadata, so use an isolated test database. Snapshots are deterministic JSON files stored in `testdata/snapshots` with collision-resistant names derived from the test.
 
 Create or refresh snapshots locally:
 

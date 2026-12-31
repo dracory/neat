@@ -7,10 +7,15 @@ import (
 )
 
 type querySnapshot struct {
-	Version int    `json:"version"`
-	Kind    string `json:"kind"`
-	SQL     string `json:"sql"`
-	Rows    []any  `json:"rows"`
+	Version int      `json:"version"`
+	Kind    string   `json:"kind"`
+	SQL     string   `json:"sql"`
+	Columns []string `json:"columns"`
+	Rows    [][]any  `json:"rows"`
+}
+
+type positionalRowsQuery interface {
+	GetPositionalRows() ([]string, [][]any, error)
 }
 
 // QuerySnapshot executes q and compares its SQL and rows with a stored snapshot.
@@ -21,19 +26,28 @@ func QuerySnapshot(tb testing.TB, q orm.Query, options ...SnapshotOption) {
 		tb.Fatal("query snapshot requires a non-nil query")
 	}
 
+	positionalQuery, ok := q.(positionalRowsQuery)
+	if !ok {
+		tb.Fatal("query snapshot requires a query supporting positional rows")
+	}
+
 	sql := q.ToSql().Get(nil)
-	rows, err := q.GetAsVar()
+	columns, rows, err := positionalQuery.GetPositionalRows()
 	if err != nil {
 		tb.Fatalf("query snapshot failed: %v", err)
 	}
+	if columns == nil {
+		columns = []string{}
+	}
 	if rows == nil {
-		rows = []any{}
+		rows = [][]any{}
 	}
 
 	assertSnapshot(tb, querySnapshot{
 		Version: 1,
 		Kind:    "query",
 		SQL:     sql,
+		Columns: columns,
 		Rows:    rows,
 	}, options)
 }

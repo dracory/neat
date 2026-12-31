@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+type positionalRows struct {
+	Columns []string
+	Rows    [][]any
+}
+
 // Scan executes the query and scans the results into the destination.
 func (q *Query) Scan(dest any) error {
 	defer q.resetStatement()
@@ -67,6 +72,10 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer {
 		return fmt.Errorf("dest must be a pointer")
+	}
+
+	if target, ok := dest.(*positionalRows); ok {
+		return scanRowsPositional(rows, target)
 	}
 
 	destValue = destValue.Elem()
@@ -231,6 +240,32 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 	}
 
 	return fmt.Errorf("unsupported destination type: %T", dest)
+}
+
+func scanRowsPositional(rows *sql.Rows, target *positionalRows) error {
+	columns, err := rows.Columns()
+	if err != nil {
+		return queryResultErrorf("failed to get columns: %w", err)
+	}
+
+	target.Columns = append([]string{}, columns...)
+	target.Rows = make([][]any, 0)
+	for rows.Next() {
+		values := make([]any, len(columns))
+		ptrs := make([]any, len(columns))
+		for i := range values {
+			ptrs[i] = &values[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return queryResultErrorf("failed to scan row: %w", err)
+		}
+		for i, value := range values {
+			values[i] = normalizeScanValue(value)
+		}
+		target.Rows = append(target.Rows, values)
+	}
+
+	return wrapQueryResultError(rows.Err())
 }
 
 // chunkRows processes rows in chunks and calls the callback for each chunk.

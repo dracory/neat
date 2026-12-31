@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -62,8 +63,26 @@ func TestSnapshotPathUsesTestAndSnapshotNames(t *testing.T) {
 		directory: "testdata/snapshots",
 		name:      "user rows",
 	})
-	expected := filepath.Join("testdata", "snapshots", "TestSnapshotPathUsesTestAndSnapshotNames_user_rows.snap.json")
-	if path != expected {
-		t.Fatalf("expected path %q, got %q", expected, path)
+	expectedPrefix := filepath.Join("testdata", "snapshots", "TestSnapshotPathUsesTestAndSnapshotNames_user_rows_")
+	if !strings.HasPrefix(path, expectedPrefix) || !strings.HasSuffix(path, ".snap.json") {
+		t.Fatalf("unexpected snapshot path %q", path)
+	}
+}
+
+func TestSnapshotPathIsCollisionResistant(t *testing.T) {
+	directory := t.TempDir()
+	paths := map[string]string{
+		"punctuation":        snapshotPathForNames("TestUsers/case.v1", "", directory),
+		"underscore":         snapshotPathForNames("TestUsers/case_v1", "", directory),
+		"joined-test-name":   snapshotPathForNames("TestUsers_case", "v1", directory),
+		"joined-suffix-name": snapshotPathForNames("TestUsers", "case_v1", directory),
+	}
+
+	seen := make(map[string]string, len(paths))
+	for label, path := range paths {
+		if previous, exists := seen[path]; exists {
+			t.Fatalf("%s and %s share snapshot path %q", previous, label, path)
+		}
+		seen[path] = label
 	}
 }

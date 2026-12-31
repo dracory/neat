@@ -65,6 +65,12 @@ type schemaViewSnapshot struct {
 	Definition string `json:"definition"`
 }
 
+type physicalSchemaInspector interface {
+	GetColumnsPhysical(schemaName, table string) ([]contractsschema.Column, error)
+	GetIndexesPhysical(schemaName, table string) ([]contractsschema.Index, error)
+	GetForeignKeysPhysical(schemaName, table string) ([]contractsschema.ForeignKey, error)
+}
+
 // SchemaSnapshot runs migration.Up and compares the resulting database schema
 // with a stored snapshot. Use it with an isolated test database; the migration
 // must already have its schema injected with SetSchema.
@@ -90,6 +96,11 @@ func SchemaSnapshot(tb testing.TB, migration migrator.MigrationInterface, option
 }
 
 func captureSchema(schema contractsschema.Schema, signature, description string) (schemaSnapshot, error) {
+	inspector, ok := schema.(physicalSchemaInspector)
+	if !ok {
+		return schemaSnapshot{}, fmt.Errorf("schema does not support physical table metadata inspection")
+	}
+
 	tables, err := schema.GetTables()
 	if err != nil {
 		return schemaSnapshot{}, fmt.Errorf("get tables: %w", err)
@@ -116,15 +127,15 @@ func captureSchema(schema contractsschema.Schema, signature, description string)
 	})
 
 	for _, table := range tables {
-		columns, err := schema.GetColumns(table.Name)
+		columns, err := inspector.GetColumnsPhysical(table.Schema, table.Name)
 		if err != nil {
 			return schemaSnapshot{}, fmt.Errorf("get columns for %s: %w", table.Name, err)
 		}
-		indexes, err := schema.GetIndexes(table.Name)
+		indexes, err := inspector.GetIndexesPhysical(table.Schema, table.Name)
 		if err != nil {
 			return schemaSnapshot{}, fmt.Errorf("get indexes for %s: %w", table.Name, err)
 		}
-		foreignKeys, err := schema.GetForeignKeys(table.Name)
+		foreignKeys, err := inspector.GetForeignKeysPhysical(table.Schema, table.Name)
 		if err != nil {
 			return schemaSnapshot{}, fmt.Errorf("get foreign keys for %s: %w", table.Name, err)
 		}

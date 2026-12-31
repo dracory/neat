@@ -3,11 +3,13 @@ package assert
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -92,11 +94,19 @@ func verifySnapshot(path string, actual []byte) error {
 }
 
 func snapshotPath(tb testing.TB, config snapshotConfig) string {
-	name := sanitizeSnapshotName(tb.Name())
-	if config.name != "" {
-		name += "_" + sanitizeSnapshotName(config.name)
+	return snapshotPathForNames(tb.Name(), config.name, config.directory)
+}
+
+func snapshotPathForNames(testName, snapshotName, directory string) string {
+	displayName := sanitizeSnapshotName(testName)
+	if snapshotName != "" {
+		displayName += "_" + sanitizeSnapshotName(snapshotName)
 	}
-	return filepath.Join(config.directory, name+".snap.json")
+
+	identity := strconv.Quote(testName) + strconv.Quote(snapshotName)
+	sum := sha256.Sum256([]byte(identity))
+	hash := fmt.Sprintf("%x", sum)[:12]
+	return filepath.Join(directory, displayName+"_"+hash+".snap.json")
 }
 
 func sanitizeSnapshotName(name string) string {

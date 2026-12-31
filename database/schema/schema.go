@@ -267,6 +267,66 @@ func (r *Schema) DropViewIfExists(name string) error {
 	return r.Sql(sql)
 }
 
+// GetColumnsPhysical gets columns for a physical table identity returned by GetTables.
+// Unlike GetColumns, it does not apply the configured table prefix. When schemaName
+// is empty, the connection's default schema or database is used.
+func (r *Schema) GetColumnsPhysical(schemaName, table string) ([]contractsschema.Column, error) {
+	if schemaName == "" {
+		schemaName = r.schema
+	}
+
+	var dbColumns []contractsschema.DBColumn
+	query := r.getQuery()
+	if query == nil {
+		return nil, fmt.Errorf("query not initialized")
+	}
+	if err := query.Raw(r.grammar.CompileColumns(schemaName, table)).Scan(&dbColumns); err != nil {
+		return nil, err
+	}
+
+	return r.processor.ProcessColumns(dbColumns), nil
+}
+
+// GetIndexesPhysical gets indexes for a physical table identity returned by GetTables.
+// Unlike GetIndexes, it does not apply the configured table prefix. When schemaName
+// is empty, the connection's default schema or database is used.
+func (r *Schema) GetIndexesPhysical(schemaName, table string) ([]contractsschema.Index, error) {
+	if schemaName == "" {
+		schemaName = r.schema
+	}
+
+	var dbIndexes []contractsschema.DBIndex
+	query := r.getQuery()
+	if query == nil {
+		return nil, fmt.Errorf("query not initialized")
+	}
+	if err := query.Raw(r.grammar.CompileIndexes(schemaName, table)).Scan(&dbIndexes); err != nil {
+		return nil, err
+	}
+
+	return r.processor.ProcessIndexes(dbIndexes), nil
+}
+
+// GetForeignKeysPhysical gets foreign keys for a physical table identity returned
+// by GetTables. Unlike GetForeignKeys, it does not apply the configured table
+// prefix. When schemaName is empty, the connection's default schema or database is used.
+func (r *Schema) GetForeignKeysPhysical(schemaName, table string) ([]contractsschema.ForeignKey, error) {
+	if schemaName == "" {
+		schemaName = r.schema
+	}
+
+	var dbForeignKeys []contractsschema.DBForeignKey
+	query := r.getQuery()
+	if query == nil {
+		return nil, fmt.Errorf("query not initialized")
+	}
+	if err := query.Raw(r.grammar.CompileForeignKeys(schemaName, table)).Scan(&dbForeignKeys); err != nil {
+		return nil, err
+	}
+
+	return r.processor.ProcessForeignKeys(dbForeignKeys), nil
+}
+
 func (r *Schema) GetColumnListing(table string) []string {
 	columns, err := r.GetColumns(table)
 	if err != nil {
