@@ -303,10 +303,18 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 
 	const connName = "default"
 	databaseName := detectDatabaseName(sqlDB, o.driver)
+	connectionConfig := db.ConnectionConfig{Driver: o.driver, Database: databaseName}
+	if o.driver == contractsdb.DriverPostgres {
+		// A wrapped *sql.DB does not expose the DSN it was opened with. Ask
+		// PostgreSQL which schema unqualified DDL will use so schema metadata
+		// lookups agree with table creation when the connection carries a
+		// non-public search_path.
+		connectionConfig.Schema = detectPostgresSchema(sqlDB)
+	}
 	cfg := db.DBConfig{
 		Default: connName,
 		Connections: map[string]db.ConnectionConfig{
-			connName: {Driver: o.driver, Database: databaseName},
+			connName: connectionConfig,
 		},
 		Debug: o.debug,
 	}
@@ -335,6 +343,20 @@ func NewFromSQLDB(sqlDB *sql.DB, opts ...Option) (*Database, error) {
 	database.schema = s
 
 	return database, nil
+}
+
+// detectPostgresSchema returns the first existing schema on the connection's
+// search path — the schema PostgreSQL uses for unqualified CREATE TABLE. It
+// defaults to public when inspection fails, matching NewFromDSN.
+func detectPostgresSchema(sqlDB *sql.DB) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var schemaName string
+	if err := sqlDB.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schemaName); err == nil && schemaName != "" {
+		return schemaName
+	}
+	return "public"
 }
 
 // detectDriverName returns the Neat driver name for the given *sql.DB by
