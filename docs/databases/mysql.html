@@ -60,6 +60,7 @@
     <ul>
         <li><code>Charset</code> - character set, defaults to <code>utf8mb4</code></li>
         <li><code>Loc</code> - locale setting, URL-encoded into the DSN</li>
+        <li><code>SSLMode</code> - translated to the MySQL <code>tls</code> DSN parameter: <code>disable</code> → <code>false</code>, <code>allow</code>/<code>prefer</code> → <code>preferred</code>, <code>require</code> → <code>skip-verify</code>, and <code>verify-ca</code>/<code>verify-full</code> → <code>true</code>. Native go-sql-driver TLS values and custom registered TLS config names are passed through.</li>
     </ul>
 
     <h2>Placeholder Format</h2>
