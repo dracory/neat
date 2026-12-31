@@ -17,7 +17,7 @@ This document is an index of proposed feature improvements for Neat ORM. Each fe
 
 ## Priority Matrix
 
-Updated December 30, 2026 to reflect the completion of many-to-many relationships and query caching. A codebase audit on November 29, 2026 confirmed the other statuses below — no proposal marked open or partial turned out to be secretly completed.
+Updated December 31, 2026 to reflect the completion of query optimization. A codebase audit on November 29, 2026 confirmed the other statuses below — no proposal marked open or partial turned out to be secretly completed.
 
 | # | Feature | Status | Priority | Impact | Effort | ROI |
 |---|---------|--------|----------|--------|--------|-----|
@@ -26,7 +26,7 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 | 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
 | 4 | [Better Error Messages](completed/better-error-messages.md) | Completed | — | — | — | — |
 | 6 | [CLI Tools](cli-tools.md) | Rejected | — | — | — | — |
-| 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
+| 7 | [Query Optimization](completed/query-optimization.md) | Completed | — | — | — | — |
 | 8 | [Benchmark Suite](completed/benchmark-suite.md) | Completed | — | — | — | — |
 | 11 | [Property-Based Testing](completed/property-based-testing.md) | Completed | — | — | — | — |
 | 12 | [Snapshot Testing](completed/snapshot-testing.md) | Completed | — | — | — | — |
@@ -55,7 +55,6 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ### Phase 1 (Core Features - Medium Effort, High Impact)
 - ~~ManyToMany Relationships~~ — completed (moved to `completed/`)
-- [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
 - [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
 
 ### Phase 2 (Enhanced Experience - Medium/High Effort)
@@ -68,6 +67,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Query optimization** — batched and nested eager loading, batched many-to-many loading, surfaced relation errors, soft-delete-aware relations, grouped constraints, multiple relation names, true has-one support, and corrected `WithCount`/`WithExists` behavior (see `dev/proposals/completed/query-optimization.md`)
 - **Validation** — struct-tag model validation, validation groups, custom rules, localized message templates, nested validation, and `db.Query().Model(&model).Validate()` (see `dev/proposals/completed/validation.md`)
 - **Snapshot testing** — deterministic golden-file assertions for query SQL/results and migration schema metadata, with an explicit `UPDATE_SNAPSHOTS` refresh mechanism and CI-safe read-only defaults (see `dev/proposals/completed/snapshot-testing.md`)
 - **Query caching** — TTL-backed query result caching, pluggable backends, table-aware automatic invalidation, transactional invalidation, and tag-based bulk invalidation (see `dev/proposals/completed/query-caching.md`)

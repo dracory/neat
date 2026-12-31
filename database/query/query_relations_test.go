@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dracory/neat/contracts/database/orm"
+	neatdriver "github.com/dracory/neat/database/driver"
 	_ "modernc.org/sqlite"
 )
 
@@ -491,10 +492,12 @@ func TestLoadRelationsWithMissingForeignKeyField(t *testing.T) {
 	post := &Post{ID: 1, Title: "Test Post"}
 	v := reflect.ValueOf(post)
 
-	// Should not panic when foreign key field is missing
+	// Missing foreign-key metadata is treated as a true has-one relation. When
+	// the child table does not have the required foreign key either, the
+	// relation error must surface instead of being silently discarded.
 	err = q.loadRelations(v)
-	if err != nil {
-		t.Errorf("loadRelations with missing foreign key field failed: %v", err)
+	if err == nil {
+		t.Error("expected error when neither parent nor child has foreign key metadata")
 	}
 }
 
@@ -1403,5 +1406,123 @@ func TestWithCountAndExistsTogether(t *testing.T) {
 	}
 	if len(args) != 0 {
 		t.Errorf("Expected no args, got %d", len(args))
+	}
+}
+
+func TestNormalizeRelationKeyHandlesNilNullablePointer(t *testing.T) {
+	var key *sql.NullInt64
+	if got := normalizeRelationKey(key); got != nil {
+		t.Fatalf("expected nil nullable pointer key to normalize to nil, got %#v", got)
+	}
+}
+
+func TestOracleRelationKeyInputJoinUsesPortableProjection(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("users").(*Query).Select("*").(*Query)
+	addRelationKeyInputJoin(relatedQuery, "id", []any{1, 2})
+	addRelationOrdinalMetadataSelect(relatedQuery)
+
+	querySQL, args := NewBuilder(relatedQuery).BuildSelect()
+	if strings.Contains(querySQL, "SELECT *") {
+		t.Fatalf("oracle relation query kept an unqualified wildcard: %s", querySQL)
+	}
+	if !strings.Contains(querySQL, `"USERS".*`) {
+		t.Fatalf("oracle relation query did not qualify the wildcard: %s", querySQL)
+	}
+	if !strings.Contains(querySQL, " FROM DUAL") {
+		t.Fatalf("oracle ordinal input relation does not select from DUAL: %s", querySQL)
+	}
+	if strings.Contains(querySQL, ` AS "__NEAT_RELATION_KEYS"`) {
+		t.Fatalf("oracle table alias uses unsupported AS: %s", querySQL)
+	}
+	if len(args) != 2 {
+		t.Fatalf("expected two input key bindings, got %#v", args)
+	}
+}
+
+func TestRelationKeyOrdinalAcceptsNumericDriverStrings(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  int
+		ok    bool
+	}{
+		{name: "integer", value: 1, want: 1, ok: true},
+		{name: "integer string", value: "1", want: 1, ok: true},
+		{name: "decimal integer string", value: "1.0", want: 1, ok: true},
+		{name: "fractional string", value: "1.5", ok: false},
+		{name: "non numeric string", value: "one", ok: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := relationKeyOrdinal(tt.value)
+			if ok != tt.ok || got != tt.want {
+				t.Fatalf("relationKeyOrdinal(%v) = (%d, %v), want (%d, %v)", tt.value, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestPrependRelationMembershipQualifiesBaseTableColumn(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewSQLite(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("profiles").(*Query)
+	prependRelationMembership(relatedQuery, "user_id", []any{1, 2})
+
+	whereSQL, _ := NewBuilder(relatedQuery).buildWheres()
+	if !strings.Contains(whereSQL, `"profiles"."user_id" IN`) {
+		t.Fatalf("expected qualified membership column, got %q", whereSQL)
+	}
+}
+
+func TestSQLServerRelationBatchSizeUsesRemainingParameterBudget(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewSQLServer(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("posts").(*Query)
+	values := make([]any, 101)
+	for i := range values {
+		values[i] = i
+	}
+	relatedQuery.WhereIn("category_id", values)
+
+	if got := relationBatchSizeForQuery(q, relatedQuery, []any{1}); got != 999 {
+		t.Fatalf("expected SQL Server batch size 999 after constraint bindings, got %d", got)
+	}
+}
+
+func TestSQLServerRelationConstraintBindingCountsMatchExpansion(t *testing.T) {
+	binaryArg := make([]byte, 2100)
+	if got := countRelationWhereBindingArgs("payload = ?", []any{binaryArg}, "sqlserver"); got != 1 {
+		t.Fatalf("expected binary equality to count as one binding, got %d", got)
+	}
+	if got := countRelationWhereBindingArgs("id IN (?)", []any{[]any{1, 2, 3}}, "sqlserver"); got != 3 {
+		t.Fatalf("expected expanded IN list to count once per element, got %d", got)
+	}
+}
+
+func TestRelationColumnReferenceUsesDerivedTableAlias(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	q.Table("(SELECT * FROM posts) p")
+	if got := relationColumnReference(q, "user_id"); got != "p.user_id" {
+		t.Fatalf("expected derived table alias reference, got %q", got)
+	}
+	q.Table("(SELECT * FROM posts)")
+	if got := relationColumnReference(q, "user_id"); got != "user_id" {
+		t.Fatalf("expected unqualified reference without a derived table alias, got %q", got)
+	}
+}
+
+func TestOracleJoinedDerivedTableMembershipUsesAlias(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("(SELECT * FROM posts) p").(*Query).Select("*").(*Query)
+	relatedQuery.Join("labels ON labels.post_id = p.id")
+	prependRelationMembership(relatedQuery, "user_id", []any{1})
+	qualifyRelationWildcardSelect(relatedQuery)
+
+	querySQL, _ := NewBuilder(relatedQuery).BuildSelect()
+	if !strings.Contains(querySQL, `"P"."USER_ID"`) {
+		t.Fatalf("expected derived-table alias membership column, got %s", querySQL)
+	}
+	if strings.Contains(querySQL, `(SELECT * FROM POSTS) P"."USER_ID"`) {
+		t.Fatalf("membership column used derived table SQL as a qualifier: %s", querySQL)
 	}
 }

@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/dracory/neat/contracts/database/orm"
@@ -33,27 +34,45 @@ func toAnySlice(v any) ([]any, bool) {
 	return out, true
 }
 
+var sliceInPlaceholderPattern = regexp.MustCompile(`(?i)\b(IN\s*)(?:\(\s*\?\s*\)|\?)`)
+
 // expandInPlaceholders replaces the placeholder in an IN/NOT IN clause with
 // multiple placeholders, one per slice element. It handles both "IN (?)" and
 // "IN ?" patterns (with or without parentheses).
 // Returns the original query unchanged if no IN pattern is found.
-func expandInPlaceholders(query string, placeholders []string) string {
+func expandInPlaceholders(query string, placeholders []string, dialect string) (string, bool) {
 	expanded := "(" + strings.Join(placeholders, ", ") + ")"
-	// First try the "(?)" pattern (used by WhereIn/WhereNotIn)
-	if strings.Contains(query, "(?)") {
-		return strings.Replace(query, "(?)", expanded, 1)
+	bindPositions := make(map[int]bool)
+	for _, position := range findQuestionMarkPlaceholders(query, dialect) {
+		bindPositions[position] = true
 	}
-	// Then try the " IN ?" or " NOT IN ?" pattern (used by raw Where)
-	upper := strings.ToUpper(query)
-	if idx := strings.Index(upper, " IN ?"); idx >= 0 {
-		// idx+4 is the position of "?"; replace it with the expanded placeholders
-		return query[:idx+4] + expanded + query[idx+5:]
+	for _, match := range sliceInPlaceholderPattern.FindAllStringSubmatchIndex(query, -1) {
+		placeholderOffset := strings.Index(query[match[0]:match[1]], "?")
+		if placeholderOffset < 0 || !bindPositions[match[0]+placeholderOffset] {
+			continue
+		}
+		return query[:match[0]] + query[match[2]:match[3]] + expanded + query[match[1]:], true
 	}
-	if idx := strings.Index(upper, " NOT IN ?"); idx >= 0 {
-		return query[:idx+8] + expanded + query[idx+9:]
+	return query, false
+}
+
+func expandSliceWhereArgument(query string, args []any, dialect string) (string, []any) {
+	if len(args) != 1 {
+		return query, args
 	}
-	// No IN pattern found — return unchanged to avoid corrupting unrelated placeholders
-	return query
+	slice, ok := toAnySlice(args[0])
+	if !ok {
+		return query, args
+	}
+	placeholders := make([]string, len(slice))
+	for i := range slice {
+		placeholders[i] = "?"
+	}
+	expandedQuery, expanded := expandInPlaceholders(query, placeholders, dialect)
+	if !expanded {
+		return query, args
+	}
+	return expandedQuery, slice
 }
 
 // buildWheresWithSoftDelete prepends the soft-delete condition when the model implements
@@ -79,19 +98,11 @@ func (b *Builder) buildWheres() (string, []any) {
 			parts = append(parts, strings.ToUpper(where._type))
 		}
 
-		// Expand IN (?) / NOT IN (?) when the single arg is a slice of any type.
+		// Expand IN (?) / NOT IN (?) only when the clause has an eligible IN
+		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		if len(clauseArgs) == 1 {
-			if slice, ok := toAnySlice(clauseArgs[0]); ok {
-				placeholders := make([]string, len(slice))
-				for j := range slice {
-					placeholders[j] = "?"
-				}
-				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
-				clauseArgs = slice
-			}
-		}
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs, scanDialect(b.query))
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))
@@ -125,19 +136,11 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 			parts = append(parts, strings.ToUpper(where._type))
 		}
 
-		// Expand IN (?) / NOT IN (?) when the single arg is a slice of any type.
+		// Expand IN (?) / NOT IN (?) only when the clause has an eligible IN
+		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		if len(clauseArgs) == 1 {
-			if slice, ok := toAnySlice(clauseArgs[0]); ok {
-				placeholders := make([]string, len(slice))
-				for j := range slice {
-					placeholders[j] = "?"
-				}
-				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
-				clauseArgs = slice
-			}
-		}
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs, scanDialect(b.query))
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))

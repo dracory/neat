@@ -117,7 +117,7 @@ db.Query().Limit(100).Get(&amp;users)</code></pre>
 
     <h2>Eager Loading</h2>
 
-    <p>Use eager loading to avoid N+1 query problems:</p>
+    <p>Use eager loading to avoid N+1 query problems. Eager-loaded relations are batched: Neat collects parent keys and uses one <code>IN</code> query per relation for each key batch rather than one query per parent. Nested paths and multiple relation names are supported.</p>
 
     <pre><code>// Bad - N+1 query problem
 var users []User
@@ -126,9 +126,17 @@ for _, user := range users {
     db.Query().Load(&amp;user, "Posts") // Additional query for each user
 }
 
-// Good - eager loading
+// Good - one batched Posts query for all users
 var users []User
-db.Query().With("Posts").Get(&amp;users) // Eager-load Posts with the user query</code></pre>
+db.Query().With("Posts").Get(&amp;users)
+
+// Nested relations: users, posts, and comments use three queries per batch level
+db.Query().With("Posts.Comments").Get(&amp;users)
+
+// Multiple independent relations
+db.Query().With("Posts", "Profile").Get(&amp;users)</code></pre>
+
+    <p>Relation constraints are grouped inside the required parent-membership predicate, so <code>OrWhere</code> cannot match rows belonging to unrelated parents. A <code>Limit</code> or <code>Offset</code> inside a relation constraint keeps its per-parent meaning and intentionally uses one relation query per parent.</p>
 
     <h2>Query Result Caching</h2>
 

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/database/association"
@@ -14,6 +13,9 @@ import (
 // initializeRelations initializes relation fields in the destination struct.
 func (q *Query) initializeRelations(v reflect.Value) {
 	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return
+		}
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
@@ -22,6 +24,9 @@ func (q *Query) initializeRelations(v reflect.Value) {
 			for i := 0; i < v.Len(); i++ {
 				elem := v.Index(i)
 				if elem.Kind() == reflect.Pointer {
+					if elem.IsNil() {
+						continue
+					}
 					elem = elem.Elem()
 				}
 				if elem.Kind() == reflect.Struct {
@@ -33,8 +38,9 @@ func (q *Query) initializeRelations(v reflect.Value) {
 	}
 
 	for _, relation := range q.withRelations {
-		field := v.FieldByName(relation)
-		if !field.IsValid() {
+		relation = strings.Split(relation, ".")[0]
+		field, err := relationFieldByName(v, relation)
+		if err != nil {
 			continue
 		}
 
@@ -106,270 +112,65 @@ func (q *Query) getParentTypeName(v reflect.Value) string {
 
 // loadHasManyRelation loads a has-many relationship (slice field).
 func (q *Query) loadHasManyRelation(v reflect.Value, field reflect.Value, relation string, conn rowsQuerier) error {
-	// Get the relation field type
-	relationType := field.Type().Elem()
-	if relationType.Kind() == reflect.Pointer {
-		relationType = relationType.Elem()
-	}
-
-	// Get the parent's primary key value (id)
-	idField := v.FieldByName("ID")
-	if !idField.IsValid() {
-		// Try lowercase id
-		idField = v.FieldByName("Id")
-		if !idField.IsValid() {
-			return fmt.Errorf("no ID field found for has-many relation %s", relation)
+	_ = field
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return fmt.Errorf("parent model is nil for has-many relation %s", relation)
 		}
+		v = v.Elem()
 	}
-	parentID := idField.Interface()
-
-	// Infer table name from relation type
-	tableName := inferTableName(relationType)
-
-	// Build foreign key column name
-	parentTypeName := q.getParentTypeName(v)
-	if parentTypeName == "" {
-		return fmt.Errorf("could not determine parent type name for relation %s", relation)
-	}
-	foreignKeyColumn := buildForeignKeyColumn(parentTypeName)
-
-	// Create a query to load the related models
-	relatedQuery := NewQuery(q.ctx, q.readConn(), q.driver, q.connection, q.dbConfig, q.log)
-	relatedQuery.table = tableName
-	relatedQuery.model = nil
-	relatedQuery.withRelations = nil
-	relatedQuery = relatedQuery.Select("*").Where(foreignKeyColumn+" = ?", parentID).(*Query)
-
-	// Apply constraint callback if provided for this relation
-	if q.relationConstraints != nil {
-		if constraint, ok := q.relationConstraints[relation]; ok {
-			relatedQuery = constraint(relatedQuery).(*Query)
-		}
-	}
-
-	// Build and execute the query
-	builder := NewBuilder(relatedQuery)
-	querySQL, args := builder.BuildSelect()
-
-	if conn == nil {
-		return fmt.Errorf("database connection is nil")
-	}
-
-	ctx, cancel := q.timeoutContext()
-	defer cancel()
-	start := time.Now()
-	rows, err := conn.QueryContext(ctx, querySQL, args...)
-	if err != nil {
-		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to query has-many relation %s: %w", relation, err))
-	}
-	q.logQuery(querySQL, args, start)
-	defer func() { _ = rows.Close() }()
-
-	// Scan rows into slice
-	columns, err := rows.Columns()
-	if err != nil {
-		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for has-many relation %s: %w", relation, err))
-	}
-
-	slice := reflect.MakeSlice(field.Type(), 0, 0)
-	for rows.Next() {
-		dest := reflect.New(relationType)
-		destValue := dest.Elem()
-		values := structScanDests(destValue, columns)
-		if err := rows.Scan(values...); err != nil {
-			return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for has-many relation %s: %w", relation, err))
-		}
-		copyScanResults(destValue, columns, values)
-
-		if field.Type().Elem().Kind() == reflect.Pointer {
-			slice = reflect.Append(slice, dest)
-		} else {
-			slice = reflect.Append(slice, destValue)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating has-many relation %s rows: %w", relation, err))
-	}
-
-	field.Set(slice)
-	return nil
+	node := &relationNode{name: relation, path: relation, children: make(map[string]*relationNode)}
+	return q.loadHasManyBatchInternal([]reflect.Value{v}, node, conn, false)
 }
 
 // loadHasOneRelation loads a has-one relationship (pointer field).
 func (q *Query) loadHasOneRelation(v reflect.Value, field reflect.Value, relation string, conn rowsQuerier) error {
-	// Get the foreign key field name (e.g., "User" -> "UserID")
-	foreignKey := relation + "ID"
-	foreignKeyField := v.FieldByName(foreignKey)
-	if !foreignKeyField.IsValid() {
-		// Try snake_case version
-		foreignKey = str.Of(relation).Snake().String() + "_id"
-		foreignKeyField = v.FieldByName(foreignKey)
-		if !foreignKeyField.IsValid() {
-			return fmt.Errorf("foreign key field %s or %s not found for relation %s", relation+"ID", str.Of(relation).Snake().String()+"_id", relation)
+	_ = field
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return fmt.Errorf("parent model is nil for relation %s", relation)
 		}
+		v = v.Elem()
 	}
-
-	// Get the foreign key value
-	foreignKeyValue := foreignKeyField.Interface()
-	if foreignKeyValue == nil || reflect.ValueOf(foreignKeyValue).IsZero() {
-		// Set field to nil for zero foreign key
-		field.Set(reflect.Zero(field.Type()))
-		return nil
-	}
-
-	// Get the relation field type to create the destination
-	relationType := field.Type().Elem()
-
-	// Create destination
-	dest := reflect.New(relationType)
-
-	// Create a query to load the related model
-	relatedQuery := NewQuery(q.ctx, q.readConn(), q.driver, q.connection, q.dbConfig, q.log)
-	relatedQuery.table = str.Of(relation).Snake().String() + "s"
-	relatedQuery.model = nil
-	relatedQuery.withRelations = nil
-	relatedQuery = relatedQuery.Select("*").Where("id = ?", foreignKeyValue).(*Query)
-
-	// Apply constraint callback if provided for this relation
-	if q.relationConstraints != nil {
-		if constraint, ok := q.relationConstraints[relation]; ok {
-			relatedQuery = constraint(relatedQuery).(*Query)
-		}
-	}
-
-	// Build and execute the query
-	builder := NewBuilder(relatedQuery)
-	querySQL, args := builder.BuildSelect()
-
-	if conn == nil {
-		return fmt.Errorf("database connection is nil")
-	}
-
-	ctx, cancel := q.timeoutContext()
-	defer cancel()
-	start := time.Now()
-	rows, err := conn.QueryContext(ctx, querySQL, args...)
-	if err != nil {
-		return q.failQuery(querySQL, args, start, fmt.Errorf("failed to query has-one relation %s: %w", relation, err))
-	}
-	q.logQuery(querySQL, args, start)
-	defer func() { _ = rows.Close() }()
-
-	// Scan directly into dest without using scanRows to avoid relation loading
-	columns, err := rows.Columns()
-	if err != nil {
-		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for has-one relation %s: %w", relation, err))
-	}
-
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating has-one relation %s rows: %w", relation, err))
-		}
-		// No rows found, set field to nil
-		field.Set(reflect.Zero(field.Type()))
-		return nil
-	}
-
-	destValue := dest.Elem()
-	values := structScanDests(destValue, columns)
-	if err := rows.Scan(values...); err != nil {
-		return q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for has-one relation %s: %w", relation, err))
-	}
-	copyScanResults(destValue, columns, values)
-
-	// Set the field value
-	field.Set(dest)
-	return nil
+	node := &relationNode{name: relation, path: relation, children: make(map[string]*relationNode)}
+	return q.loadPointerRelationBatch([]reflect.Value{v}, node, conn)
 }
 
 // loadRelationsWithConn loads relations using a specific connection.
 func (q *Query) loadRelationsWithConn(v reflect.Value, conn rowsQuerier) error {
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		// Handle slices by iterating over each element
-		if v.Kind() == reflect.Slice {
-			for i := 0; i < v.Len(); i++ {
-				elem := v.Index(i)
-				if elem.Kind() == reflect.Pointer {
-					elem = elem.Elem()
-				}
-				if elem.Kind() == reflect.Struct {
-					if err := q.loadRelationsWithConn(elem, conn); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
-	}
-
-	// Save and clear withRelations to prevent recursion during relation loading
-	savedWithRelations := q.withRelations
-	q.withRelations = nil
-	defer func() { q.withRelations = savedWithRelations }()
-
-	// Disable observers during relation loading to prevent recursive events
-	savedWithoutEvents := q.withoutEvents
-	q.withoutEvents = true
-	defer func() { q.withoutEvents = savedWithoutEvents }()
-
-	for _, relation := range savedWithRelations {
-		field := v.FieldByName(relation)
-		if !field.IsValid() {
-			// Skip invalid fields silently - they may not exist on all models
-			continue
-		}
-
-		// Handle many-to-many and has-many relationships (slice fields)
-		if field.Kind() == reflect.Slice {
-			relationType := field.Type().Elem()
-			if relationType.Kind() == reflect.Pointer {
-				relationType = relationType.Elem()
-			}
-			if relationType.Kind() == reflect.Struct {
-				if cfg, ok := q.manyToManyConfigForRelation(v, relation, relationType); ok {
-					if err := q.loadManyToManyRelation(v, field, relation, cfg, conn); err != nil {
-						return err
-					}
-					continue
-				}
-			}
-			if err := q.loadHasManyRelation(v, field, relation, conn); err != nil {
-				// Log error but continue with other relations
-				// This maintains backward compatibility while surfacing errors
-				continue
-			}
-			continue
-		}
-
-		// Handle has-one relationships (pointer fields)
-		if field.Kind() == reflect.Pointer {
-			if err := q.loadHasOneRelation(v, field, relation, conn); err != nil {
-				// Log error but continue with other relations
-				// This maintains backward compatibility while surfacing errors
-				continue
-			}
-		}
-	}
-
-	return nil
+	return q.loadRelationTreeWithConn(v, conn)
 }
 
 // With specifies relations to eager load.
 func (q *Query) With(query string, args ...any) orm.Query {
 	newQuery := q.Clone().(*Query)
-	newQuery.withRelations = append(newQuery.withRelations, query)
+	relations := []string{query}
+	var constraint func(orm.Query) orm.Query
 
-	// Check if a constraint callback is provided
-	if len(args) > 0 {
-		if fn, ok := args[0].(func(orm.Query) orm.Query); ok {
-			if newQuery.relationConstraints == nil {
-				newQuery.relationConstraints = make(map[string]func(orm.Query) orm.Query)
-			}
-			newQuery.relationConstraints[query] = fn
+	for _, arg := range args {
+		switch value := arg.(type) {
+		case string:
+			relations = append(relations, value)
+		case func(orm.Query) orm.Query:
+			constraint = value
 		}
+	}
+
+	for _, relation := range relations {
+		if strings.TrimSpace(relation) == "" {
+			newQuery.buildError = fmt.Errorf("relation name cannot be empty")
+			continue
+		}
+		newQuery.withRelations = append(newQuery.withRelations, relation)
+	}
+
+	// A constraint callback applies to the relation named by the first argument.
+	// Additional string arguments are independent relations and have no constraint.
+	if constraint != nil {
+		if newQuery.relationConstraints == nil {
+			newQuery.relationConstraints = make(map[string]func(orm.Query) orm.Query)
+		}
+		newQuery.relationConstraints[query] = constraint
 	}
 
 	return newQuery
@@ -440,17 +241,22 @@ func (q *Query) LoadMissing(dest any, relation string, args ...any) error {
 // Without removes specified relations from eager loading.
 func (q *Query) Without(relations ...string) orm.Query {
 	newQuery := q.Clone().(*Query)
-	// Remove specified relations from withRelations
 	for _, relation := range relations {
-		for i, r := range newQuery.withRelations {
-			if r == relation {
-				newQuery.withRelations = append(newQuery.withRelations[:i], newQuery.withRelations[i+1:]...)
-				break
+		filtered := newQuery.withRelations[:0]
+		for _, existing := range newQuery.withRelations {
+			if existing == relation || strings.HasPrefix(existing, relation+".") {
+				continue
 			}
+			filtered = append(filtered, existing)
 		}
-		// Also remove any constraint for this relation
+		newQuery.withRelations = filtered
 		if newQuery.relationConstraints != nil {
 			delete(newQuery.relationConstraints, relation)
+			for key := range newQuery.relationConstraints {
+				if strings.HasPrefix(key, relation+".") {
+					delete(newQuery.relationConstraints, key)
+				}
+			}
 		}
 	}
 	return newQuery
