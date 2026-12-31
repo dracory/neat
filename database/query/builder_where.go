@@ -40,16 +40,23 @@ var sliceInPlaceholderPattern = regexp.MustCompile(`(?i)\b(IN\s*)(?:\(\s*\?\s*\)
 // multiple placeholders, one per slice element. It handles both "IN (?)" and
 // "IN ?" patterns (with or without parentheses).
 // Returns the original query unchanged if no IN pattern is found.
-func expandInPlaceholders(query string, placeholders []string) string {
+func expandInPlaceholders(query string, placeholders []string, dialect string) (string, bool) {
 	expanded := "(" + strings.Join(placeholders, ", ") + ")"
-	match := sliceInPlaceholderPattern.FindStringSubmatchIndex(query)
-	if match == nil {
-		return query
+	bindPositions := make(map[int]bool)
+	for _, position := range findQuestionMarkPlaceholders(query, dialect) {
+		bindPositions[position] = true
 	}
-	return query[:match[0]] + query[match[2]:match[3]] + expanded + query[match[1]:]
+	for _, match := range sliceInPlaceholderPattern.FindAllStringSubmatchIndex(query, -1) {
+		placeholderOffset := strings.Index(query[match[0]:match[1]], "?")
+		if placeholderOffset < 0 || !bindPositions[match[0]+placeholderOffset] {
+			continue
+		}
+		return query[:match[0]] + query[match[2]:match[3]] + expanded + query[match[1]:], true
+	}
+	return query, false
 }
 
-func expandSliceWhereArgument(query string, args []any) (string, []any) {
+func expandSliceWhereArgument(query string, args []any, dialect string) (string, []any) {
 	if len(args) != 1 {
 		return query, args
 	}
@@ -57,14 +64,15 @@ func expandSliceWhereArgument(query string, args []any) (string, []any) {
 	if !ok {
 		return query, args
 	}
-	if !sliceInPlaceholderPattern.MatchString(query) {
-		return query, args
-	}
 	placeholders := make([]string, len(slice))
 	for i := range slice {
 		placeholders[i] = "?"
 	}
-	return expandInPlaceholders(query, placeholders), slice
+	expandedQuery, expanded := expandInPlaceholders(query, placeholders, dialect)
+	if !expanded {
+		return query, args
+	}
+	return expandedQuery, slice
 }
 
 // buildWheresWithSoftDelete prepends the soft-delete condition when the model implements
@@ -94,7 +102,7 @@ func (b *Builder) buildWheres() (string, []any) {
 		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs)
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs, scanDialect(b.query))
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))
@@ -132,7 +140,7 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs)
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs, scanDialect(b.query))
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))

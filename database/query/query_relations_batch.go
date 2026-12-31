@@ -222,7 +222,7 @@ func groupRelationWheres(relatedQuery *Query) {
 }
 
 func prependRelationMembership(relatedQuery *Query, column string, values []any) {
-	membership := manyToManyMembershipClauses(relatedQuery, column, values)
+	membership := manyToManyMembershipClauses(relatedQuery, relationColumnReference(relatedQuery, column), values)
 	relatedQuery.wheres = append(membership, relatedQuery.wheres...)
 }
 
@@ -362,21 +362,62 @@ func relationBatchSizeForValues(q *Query, values []any) int {
 	return relationInBatchSize(q)
 }
 
+func countRelationBindingArgs(args []any) int {
+	count := 0
+	for _, arg := range args {
+		if slice, ok := toAnySlice(arg); ok {
+			count += len(slice)
+		} else {
+			count++
+		}
+	}
+	return count
+}
+
+func countRelationQueryBindings(q *Query) int {
+	count := len(q.tableArgs)
+	for _, selected := range q.selects {
+		count += countRelationBindingArgs(selected.args)
+	}
+	for _, join := range q.joins {
+		count += countRelationBindingArgs(join.args)
+	}
+	for _, where := range q.wheres {
+		count += countRelationBindingArgs(where.args)
+	}
+	for _, having := range q.havings {
+		count += countRelationBindingArgs(having.args)
+	}
+	return count
+}
+
+func relationBatchSizeForQuery(q *Query, relatedQuery *Query, values []any) int {
+	size := relationBatchSizeForValues(q, values)
+	if q.driver == nil || q.driver.Dialect() != "sqlserver" || relationUsesMaterializedKeyInput(q) {
+		return size
+	}
+	remaining := 2100 - countRelationQueryBindings(relatedQuery)
+	if remaining < 2 {
+		remaining = 2
+	}
+	if budgeted := remaining / 2; budgeted < size {
+		size = budgeted
+	}
+	if size < 1 {
+		return 1
+	}
+	return size
+}
+
 func relationUsesValuesKeyInput(q *Query) bool {
 	return q.driver == nil || q.driver.Dialect() == "sqlite" || q.driver.Dialect() == "turso"
 }
 
 func relationKeyInputOrdinalColumnName(q *Query) string {
-	if relationUsesValuesKeyInput(q) {
-		return "column2"
-	}
 	return relationKeyInputOrdinalColumn
 }
 
 func relationKeyInputKeyColumnName(q *Query) string {
-	if relationUsesValuesKeyInput(q) {
-		return "column1"
-	}
 	return relationKeyInputKeyColumn
 }
 
@@ -427,6 +468,17 @@ func relationQualifiedColumn(q *Query, column string) string {
 	return builder.quoteIdentifier(qualifier + "." + column)
 }
 
+func relationColumnReference(q *Query, column string) string {
+	if strings.Contains(column, ".") {
+		return column
+	}
+	qualifier := relationRowQualifier(q.table)
+	if qualifier == "" {
+		return column
+	}
+	return qualifier + "." + column
+}
+
 func relationKeyInputUnionSQL(q *Query, count int, materializeKeys bool) string {
 	builder := NewBuilder(q)
 	ordinalColumn := builder.quoteIdentifier(relationKeyInputOrdinalColumnName(q))
@@ -436,7 +488,7 @@ func relationKeyInputUnionSQL(q *Query, count int, materializeKeys bool) string 
 		for i := 0; i < count; i++ {
 			rows[i] = fmt.Sprintf("(?, %d)", i)
 		}
-		return "(VALUES " + strings.Join(rows, ", ") + ")"
+		return fmt.Sprintf("SELECT column1 AS %s, column2 AS %s FROM (VALUES %s)", keyColumn, ordinalColumn, strings.Join(rows, ", "))
 	}
 	fromDual := ""
 	if q.driver != nil && q.driver.Dialect() == "oracle" {
@@ -622,6 +674,9 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 			}
 			groupRelationWheres(relatedQuery)
 			prependRelationMembership(relatedQuery, keyColumn, []any{value})
+			if len(relatedQuery.selects) > 1 {
+				qualifyRelationWildcardSelect(relatedQuery)
+			}
 			valueRows, err := q.executeRelationSelect(conn, relatedQuery, relationType, node.path, kind, false)
 			if err != nil {
 				return nil, err
@@ -637,7 +692,7 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 		return rows, nil
 	}
 
-	chunks := chunkRelationValues(values, relationBatchSizeForValues(q, values))
+	chunks := chunkRelationValues(values, relationBatchSizeForQuery(q, baseQuery, values))
 	for i, chunk := range chunks {
 		relatedQuery := baseQuery
 		if i > 0 || relatedQuery == nil {
@@ -1185,9 +1240,11 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 	}
 
 	type orderedRow struct {
-		key    string
-		rawKey string
-		value  reflect.Value
+		key        string
+		rawKey     string
+		ordinal    int
+		hasOrdinal bool
+		value      reflect.Value
 	}
 	orderedRows := make([]orderedRow, 0, len(rows))
 	for _, row := range rows {
@@ -1195,7 +1252,8 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		if rawKey == "" {
 			rawKey = row.keyIdentity
 		}
-		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, rawKey: rawKey, value: row.value})
+		ordinal, hasOrdinal := relationKeyOrdinal(row.key)
+		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, rawKey: rawKey, ordinal: ordinal, hasOrdinal: hasOrdinal, value: row.value})
 	}
 
 	for i, parent := range parents {
@@ -1205,12 +1263,19 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		}
 		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
 		parentMembership := membership[parentKeys.parentKeys[i]]
-		attachedRows := make(map[string]bool)
+		firstOrdinalByRawKey := make(map[string]int)
 		for _, row := range orderedRows {
-			if !parentMembership[row.key] || attachedRows[row.rawKey] {
+			if !parentMembership[row.key] {
 				continue
 			}
-			attachedRows[row.rawKey] = true
+			if row.hasOrdinal {
+				firstOrdinal, exists := firstOrdinalByRawKey[row.rawKey]
+				if !exists {
+					firstOrdinalByRawKey[row.rawKey] = row.ordinal
+				} else if row.ordinal != firstOrdinal {
+					continue
+				}
+			}
 			slice = appendRelationRow(slice, row.value)
 		}
 		parentField.Set(slice)

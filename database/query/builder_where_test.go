@@ -648,3 +648,21 @@ func TestBuildWheresWithSoftDeleteIndex(t *testing.T) {
 		t.Errorf("Expected 1 arg, got %d", len(args))
 	}
 }
+
+func TestBuildWheresExpandsInOutsideQuotedText(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, nil, "", nil, nil)
+	q.wheres = []whereClause{
+		{_type: "", query: "COALESCE(note, 'Sign in?') IN (?)", args: []any{[]string{"Sign in?", "Draft"}}},
+	}
+
+	where, args := NewBuilder(q).buildWheres()
+	if !strings.Contains(where, "'Sign in?'") {
+		t.Fatalf("quoted text was rewritten: %q", where)
+	}
+	if !strings.Contains(where, "IN (?, ?)") {
+		t.Fatalf("expected real IN placeholder expansion, got %q", where)
+	}
+	if len(args) != 2 {
+		t.Fatalf("expected two list bindings, got %#v", args)
+	}
+}

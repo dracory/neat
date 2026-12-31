@@ -1324,6 +1324,102 @@ func TestManyToManyEagerLoadingUsesDatabaseKeyEquality(t *testing.T) {
 	}
 }
 
+func TestEagerLoadingDoesNotOverwriteModelColumn1(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, column1 INTEGER)",
+		"INSERT INTO users (id) VALUES (1)",
+		"INSERT INTO posts (id, user_id, column1) VALUES (1, 1, 88)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID      int
+		UserID  int
+		Column1 int
+	}
+	type User struct {
+		ID    int
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	err = q.Model(&User{}).With("Posts", func(q orm.Query) orm.Query {
+		return q.Where("column1 = ?", 88)
+	}).Find(&users)
+	if err != nil {
+		t.Fatalf("column1 eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 || users[0].Posts[0].Column1 != 88 {
+		t.Fatalf("column1 was overwritten or filtered incorrectly: %+v", users)
+	}
+}
+
+func TestManyToManyEagerLoadingPreservesDistinctJoinedRows(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE accounts (code TEXT COLLATE NOCASE PRIMARY KEY)",
+		"CREATE TABLE roles (code TEXT COLLATE NOCASE PRIMARY KEY, name TEXT)",
+		"CREATE TABLE role_translations (role_code TEXT COLLATE NOCASE, locale TEXT, label TEXT)",
+		"CREATE TABLE account_roles (account_code TEXT COLLATE NOCASE NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL)",
+		"INSERT INTO accounts (code) VALUES ('acme')",
+		"INSERT INTO roles (code, name) VALUES ('editor', 'Editor')",
+		"INSERT INTO role_translations (role_code, locale, label) VALUES ('editor', 'en', 'Editor'), ('editor', 'fr', 'Éditeur')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor'), ('Acme', 'editor')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		Code   string `db:"code"`
+		Name   string `db:"name"`
+		Locale string `db:"locale"`
+		Label  string `db:"label"`
+	}
+	type Account struct {
+		Code  string `db:"code"`
+		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:code;relatedKey:code"`
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var accounts []Account
+	err = q.Model(&Account{}).With("Roles", func(q orm.Query) orm.Query {
+		return q.LeftJoin("role_translations ON role_translations.role_code = roles.code")
+	}).Find(&accounts)
+	if err != nil {
+		t.Fatalf("joined many-to-many eager loading failed: %v", err)
+	}
+	if len(accounts) != 1 || len(accounts[0].Roles) != 2 {
+		t.Fatalf("expected two distinct joined rows, got %+v", accounts)
+	}
+	locales := map[string]bool{}
+	for _, role := range accounts[0].Roles {
+		locales[role.Locale] = true
+	}
+	if !locales["en"] || !locales["fr"] {
+		t.Fatalf("joined translation rows were not preserved: %+v", accounts[0].Roles)
+	}
+}
+
 func TestBelongsToEagerLoadingAttachesEveryDatabaseEquivalentKey(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

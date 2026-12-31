@@ -1463,3 +1463,28 @@ func TestRelationKeyOrdinalAcceptsNumericDriverStrings(t *testing.T) {
 		})
 	}
 }
+
+func TestPrependRelationMembershipQualifiesBaseTableColumn(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewSQLite(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("profiles").(*Query)
+	prependRelationMembership(relatedQuery, "user_id", []any{1, 2})
+
+	whereSQL, _ := NewBuilder(relatedQuery).buildWheres()
+	if !strings.Contains(whereSQL, `"profiles"."user_id" IN`) {
+		t.Fatalf("expected qualified membership column, got %q", whereSQL)
+	}
+}
+
+func TestSQLServerRelationBatchSizeUsesRemainingParameterBudget(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewSQLServer(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("posts").(*Query)
+	values := make([]any, 101)
+	for i := range values {
+		values[i] = i
+	}
+	relatedQuery.WhereIn("category_id", values)
+
+	if got := relationBatchSizeForQuery(q, relatedQuery, []any{1}); got != 999 {
+		t.Fatalf("expected SQL Server batch size 999 after constraint bindings, got %d", got)
+	}
+}
