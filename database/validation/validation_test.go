@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 type validatedUser struct {
@@ -414,5 +415,24 @@ func TestOmitEmptyUnexportedEmbeddedStruct(t *testing.T) {
 	errs := validationErrors(t, Validate(model))
 	if !errs.Has("unexported_address.postcode") {
 		t.Fatalf("expected populated embedding child error, got %#v", errs)
+	}
+}
+
+func TestZeroTimeInLocationIsEmpty(t *testing.T) {
+	zeroInLocation := time.Time{}.In(time.FixedZone("UTC+1", 3600))
+
+	type requiredInput struct {
+		PublishedAt time.Time `validate:"required"`
+	}
+	errs := validationErrors(t, Validate(&requiredInput{PublishedAt: zeroInLocation}))
+	if len(errs) != 1 || errs[0].Rule != "required" {
+		t.Fatalf("expected one required error, got %#v", errs)
+	}
+
+	type optionalInput struct {
+		PublishedAt time.Time `validate:"omitempty,min=1"`
+	}
+	if err := Validate(&optionalInput{PublishedAt: zeroInLocation}); err != nil {
+		t.Fatalf("expected zero timestamp to be omitted, got %v", err)
 	}
 }

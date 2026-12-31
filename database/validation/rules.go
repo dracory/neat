@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"time"
 	"unicode"
 )
 
@@ -27,6 +28,9 @@ func isEmptyValue(value reflect.Value) bool {
 	v := dereference(value)
 	if !v.IsValid() {
 		return true
+	}
+	if v.Type() == reflect.TypeOf(time.Time{}) && v.CanInterface() {
+		return v.Interface().(time.Time).IsZero()
 	}
 	switch v.Kind() {
 	case reflect.String, reflect.Array, reflect.Slice, reflect.Map, reflect.Chan:
