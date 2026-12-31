@@ -7,6 +7,7 @@ This directory contains examples demonstrating various use cases of the neat Go 
 - **[basic-orm](./basic-orm/)** - Basic ORM operations with the query builder (CRUD operations, simple queries)
 - **[schema-builder](./schema-builder/)** - Creating and modifying database tables using the schema builder
 - **[models](./models/)** - Using struct-based models for type-safe database operations
+- **[model-validation](./model-validation/)** - Built-in model validation with struct tags, validation groups, and structured errors
 - **[configuration](./configuration/)** - Various configuration options for database connections
 - **[migrations](./migrations/)** - Database migration examples with relationships and constraints
 - **[advanced-queries](./advanced-queries/)** - Advanced query builder features (joins, aggregations, subqueries)

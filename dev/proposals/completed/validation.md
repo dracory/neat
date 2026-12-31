@@ -2,7 +2,7 @@
 
 **Date**: June 1, 2026
 **Last Reviewed**: November 29, 2026
-**Status**: Not Started
+**Status**: Completed
 **Priority**: Medium
 **Impact**: High
 **Effort**: Medium
@@ -34,7 +34,20 @@ if err := db.Query().Model(&user).Validate(); err != nil {
 }
 ```
 
-## Implementation Details
+
+## Implemented
+
+- `db.Query().Model(&model).Validate()` validates the configured model without executing SQL.
+- `database/validation` validates structs using `validate` struct tags and returns structured `validation.Errors` / `FieldError` values with user-friendly messages. It uses the pre-existing validation error constants for invalid data and duplicate rule registration.
+- Built-in rules include `required`, `email`, `url`, `min`, `max`, `len`, `numeric`, `alpha`, `alphanumeric`, and `omitempty`.
+- Validation groups are supported with group-specific tags such as `validate_create:"required,min=8"`.
+- Custom rules can be registered globally or on an isolated validator instance.
+- Message templates can be localized and support `{field}` and `{param}` placeholders.
+- Models can implement `Validate() error` for custom validation after tag validation passes.
+- Field names prefer `db`, `neat`, or `gorm:"column:..."` names, then JSON tag names, then snake_case Go field names; nested structs are validated recursively.
+- Added unit coverage, a runnable `examples/model-validation` example, README documentation, and `docs/validation.html`.
+
+## Original Implementation Details
 
 - Struct tag validation
 - Custom validation rules

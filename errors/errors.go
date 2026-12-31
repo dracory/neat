@@ -26,10 +26,11 @@ func New(text string, module ...string) contractserrors.Error {
 	return err
 }
 
-// Args sets the arguments for formatting the error message.
+// Args returns a copy of the error with arguments for formatting the error message.
 func (e *errorString) Args(args ...any) contractserrors.Error {
-	e.args = args
-	return e
+	copied := *e
+	copied.args = append([]any(nil), args...)
+	return &copied
 }
 
 // Error returns the formatted error message with module prefix and arguments.

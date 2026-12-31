@@ -893,6 +893,16 @@ type Query interface {
 	//
 	//   result, err := query.Update(map[string]any{"status": "active", "updated_at": time.Now()})
 	Update(column any, value ...any) (*Result, error)
+
+	// Validate validates the model configured with Model using its validate struct tags.
+	// Rules in the base validate tag always run; rules in validate_<group> tags run
+	// when that group is requested. Returns nil when the model is valid.
+	//
+	// Example:
+	//   user := User{Name: "John", Email: "john@example.com"}
+	//   err := query.Model(&user).Validate()
+	//   err = query.Model(&user).Validate("create")
+	Validate(groups ...string) error
 	// Increment increments a column's value by a given amount.
 	// The column parameter specifies the column to increment.
 	// The optional amount parameter specifies the increment amount (default is 1).
