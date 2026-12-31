@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -464,6 +465,13 @@ func relationKeyOrdinal(value any) (int, bool) {
 	case reflect.Float32, reflect.Float64:
 		floatValue := v.Float()
 		if math.Trunc(floatValue) == floatValue {
+			return int(floatValue), true
+		}
+	case reflect.String:
+		if intValue, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
+			return int(intValue), true
+		}
+		if floatValue, err := strconv.ParseFloat(v.String(), 64); err == nil && math.Trunc(floatValue) == floatValue {
 			return int(floatValue), true
 		}
 	}

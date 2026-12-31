@@ -1439,3 +1439,27 @@ func TestOracleRelationKeyInputJoinUsesPortableProjection(t *testing.T) {
 		t.Fatalf("expected two input key bindings, got %#v", args)
 	}
 }
+
+func TestRelationKeyOrdinalAcceptsNumericDriverStrings(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  int
+		ok    bool
+	}{
+		{name: "integer", value: 1, want: 1, ok: true},
+		{name: "integer string", value: "1", want: 1, ok: true},
+		{name: "decimal integer string", value: "1.0", want: 1, ok: true},
+		{name: "fractional string", value: "1.5", ok: false},
+		{name: "non numeric string", value: "one", ok: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := relationKeyOrdinal(tt.value)
+			if ok != tt.ok || got != tt.want {
+				t.Fatalf("relationKeyOrdinal(%v) = (%d, %v), want (%d, %v)", tt.value, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
