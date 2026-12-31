@@ -17,6 +17,7 @@ A powerful and elegant ORM (Object-Relational Mapping) library for Go, designed 
 - **Migrations**: Complete database migration system with the `Migrator` package, schema builder, rollback support, and automatic tracking (major advantage over most Go ORMs)
 - **Seeders**: Database seeding for test and initial data
 - **Factories**: Test data generation with factory pattern
+- **Snapshot Testing**: Golden-file assertions for query results and migration schemas with CI-safe read-only behavior
 - **Multiple Database Support**: MySQL, PostgreSQL, SQLite, SQL Server, Turso, Oracle, Azure Table Storage, CSVDB, JSONDB, XMLDB, GODB
 - **Transactions**: Robust transaction support
 - **Observers**: Model lifecycle event system
@@ -802,6 +803,34 @@ The Docker Compose setup includes:
 ```bash
 go test ./...
 ```
+
+### Snapshot Testing
+
+The `support/assert` package provides golden-file assertions for query results and migration schemas:
+
+```go
+import "github.com/dracory/neat/support/assert"
+
+func TestUserQuery(t *testing.T) {
+    assert.QuerySnapshot(t, db.Query().Model(&User{}).Where("id = ?", 1))
+}
+
+func TestCreateUsersMigration(t *testing.T) {
+    migration := &CreateUsersTable{}
+    migration.SetSchema(db.Schema())
+    assert.SchemaSnapshot(t, migration)
+}
+```
+
+`QuerySnapshot` captures generated SQL and result rows. `SchemaSnapshot` runs `migration.Up()` against its injected schema and captures table, column, index, foreign-key, and view metadata, so use an isolated test database. Snapshots are deterministic JSON files stored in `testdata/snapshots` and named after the test.
+
+Create or refresh snapshots locally:
+
+```bash
+UPDATE_SNAPSHOTS=true go test ./...
+```
+
+Do not set `UPDATE_SNAPSHOTS` in CI; the default read-only behavior makes missing or outdated snapshots fail the test suite. Use deterministic fixtures and explicit `ORDER BY` clauses when row order matters.
 
 ### Running All Tests
 

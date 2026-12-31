@@ -1,0 +1,69 @@
+package assert
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestVerifySnapshotMissingMismatchAndUpdate(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "example.snap.json")
+
+	t.Setenv(UpdateSnapshotsEnv, "false")
+	if err := verifySnapshot(path, []byte("first\n")); !errors.Is(err, errSnapshotMissing) {
+		t.Fatalf("expected missing snapshot error, got %v", err)
+	}
+
+	if err := os.WriteFile(path, []byte("first\n"), 0o644); err != nil {
+		t.Fatalf("failed to write fixture: %v", err)
+	}
+	if err := verifySnapshot(path, []byte("second\n")); !errors.Is(err, errSnapshotMismatch) {
+		t.Fatalf("expected mismatch error, got %v", err)
+	}
+
+	t.Setenv(UpdateSnapshotsEnv, "true")
+	if err := verifySnapshot(path, []byte("second\n")); err != nil {
+		t.Fatalf("expected update to succeed, got %v", err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read updated snapshot: %v", err)
+	}
+	if string(contents) != "second\n" {
+		t.Fatalf("expected updated contents %q, got %q", "second\n", string(contents))
+	}
+
+	t.Setenv(UpdateSnapshotsEnv, "false")
+	if err := verifySnapshot(path, []byte("second\n")); err != nil {
+		t.Fatalf("expected updated snapshot to match, got %v", err)
+	}
+}
+
+func TestSanitizeSnapshotName(t *testing.T) {
+	tests := map[string]string{
+		"TestExample/subtest":      "TestExample_subtest",
+		"spaces and/punctuation!":  "spaces_and_punctuation",
+		"already-valid_name-123":   "already-valid_name-123",
+		"///":                      "snapshot",
+		"leading---valid___ending": "leading---valid___ending",
+	}
+
+	for input, expected := range tests {
+		if actual := sanitizeSnapshotName(input); actual != expected {
+			t.Errorf("expected %q to sanitize to %q, got %q", input, expected, actual)
+		}
+	}
+}
+
+func TestSnapshotPathUsesTestAndSnapshotNames(t *testing.T) {
+	path := snapshotPath(t, snapshotConfig{
+		directory: "testdata/snapshots",
+		name:      "user rows",
+	})
+	expected := filepath.Join("testdata", "snapshots", "TestSnapshotPathUsesTestAndSnapshotNames_user_rows.snap.json")
+	if path != expected {
+		t.Fatalf("expected path %q, got %q", expected, path)
+	}
+}

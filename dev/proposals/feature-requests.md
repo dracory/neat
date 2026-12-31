@@ -29,7 +29,7 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 | 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
 | 8 | [Benchmark Suite](completed/benchmark-suite.md) | Completed | — | — | — | — |
 | 11 | [Property-Based Testing](completed/property-based-testing.md) | Completed | — | — | — | — |
-| 12 | [Snapshot Testing](snapshot-testing.md) | Not Started | Low | Medium | Low | Medium |
+| 12 | [Snapshot Testing](completed/snapshot-testing.md) | Completed | — | — | — | — |
 | 15 | [Database-Specific Features](database-specific-features.md) | Partially Done | Medium | High | High | Medium |
 | 16 | [Event System](completed/event-system.md) | Completed | — | — | — | — |
 | 17 | [Validation](validation.md) | Not Started | Medium | High | Medium | High |
@@ -52,17 +52,14 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 
 Updated August 25, 2026. Completed and rejected items are excluded.
 
-### Phase 1 (Quick Wins - Low Effort, High Impact)
-- [Snapshot Testing](snapshot-testing.md)
-
-### Phase 2 (Core Features - Medium Effort, High Impact)
+### Phase 1 (Core Features - Medium Effort, High Impact)
 - ~~ManyToMany Relationships~~ — completed (moved to `completed/`)
 - [CLI Tools](cli-tools.md)
 - [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
 - [Validation](validation.md)
 - [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
 
-### Phase 3 (Enhanced Experience - Medium/High Effort)
+### Phase 2 (Enhanced Experience - Medium/High Effort)
 - ~~Query Caching~~ — completed (moved to `completed/`)
 - ~~Benchmark Suite~~ — completed (moved to `completed/`)
 - [Database-Specific Features](database-specific-features.md) (remaining: JSONB arrays, FTS5, spatial)
@@ -72,6 +69,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Snapshot testing** — deterministic golden-file assertions for query SQL/results and migration schema metadata, with an explicit `UPDATE_SNAPSHOTS` refresh mechanism and CI-safe read-only defaults (see `dev/proposals/completed/snapshot-testing.md`)
 - **Query caching** — TTL-backed query result caching, pluggable backends, table-aware automatic invalidation, transactional invalidation, and tag-based bulk invalidation (see `dev/proposals/completed/query-caching.md`)
 - **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, dialect-aware placeholder lexing, and numbered placeholder/callback binding fixes (see `dev/proposals/completed/property-based-testing.md`)
 - **Better error messages** — failed queries now record execution timing, debug failures include normalized query shape plus duration and stack traces, and production redaction remains intact (see `dev/proposals/completed/better-error-messages.md`)

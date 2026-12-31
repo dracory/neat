@@ -39,6 +39,7 @@
         <li>Test database setup with Docker Compose</li>
         <li>Factory pattern for test data generation</li>
         <li>Seeder support for test data</li>
+        <li>Snapshot assertions for query results and migration schemas</li>
     </ul>
 
     <h2>Running Tests</h2>
@@ -108,6 +109,30 @@ if err != nil {
     t.Fatal(err)
 }
 defer db.Close()</code></pre>
+
+    <h2>Snapshot Testing</h2>
+
+    <p>The <code>support/assert</code> package provides golden-file assertions for query results and migration schemas:</p>
+
+    <pre><code>import "github.com/dracory/neat/support/assert"
+
+func TestUserQuery(t *testing.T) {
+    assert.QuerySnapshot(t, db.Query().Model(&amp;User{}).Where("id = ?", 1))
+}
+
+func TestCreateUsersMigration(t *testing.T) {
+    migration := &amp;CreateUsersTable{}
+    migration.SetSchema(db.Schema())
+    assert.SchemaSnapshot(t, migration)
+}</code></pre>
+
+    <p><code>QuerySnapshot</code> executes the query and captures generated SQL plus result rows. <code>SchemaSnapshot</code> runs <code>migration.Up()</code> against the migration's injected schema and captures table, column, index, foreign-key, and view metadata. Use an isolated test database for migration snapshots.</p>
+
+    <p>Snapshots are deterministic JSON files stored in <code>testdata/snapshots</code> and named after the test. Create or refresh them locally:</p>
+
+    <pre><code>UPDATE_SNAPSHOTS=true go test ./...</code></pre>
+
+    <p>Do not set <code>UPDATE_SNAPSHOTS</code> in CI. The default read-only behavior makes missing or outdated snapshots fail the test suite. Use deterministic fixtures and explicit <code>ORDER BY</code> clauses when row order matters.</p>
 
     <h2>Writing Unit Tests</h2>
 
