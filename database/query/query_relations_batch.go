@@ -222,7 +222,6 @@ func groupRelationWheres(relatedQuery *Query) {
 }
 
 func prependRelationMembership(relatedQuery *Query, column string, values []any) {
-	groupRelationWheres(relatedQuery)
 	membership := manyToManyMembershipClauses(relatedQuery, column, values)
 	relatedQuery.wheres = append(membership, relatedQuery.wheres...)
 }
@@ -235,7 +234,7 @@ func relationInBatchSize(q *Query) int {
 	case "sqlite", "turso", "array", "oracle":
 		return 500
 	case "sqlserver":
-		return 2000
+		return 1000
 	default:
 		return 1000
 	}
@@ -349,15 +348,48 @@ func collectRelationKeys(parents []reflect.Value, key string, dialect string) (r
 const relationKeyMetadataColumn = "__neat_relation_key"
 const relationKeyInputAlias = "__neat_relation_keys"
 const relationKeyInputOrdinalColumn = "__neat_ordinal"
+const relationKeyInputKeyColumn = "__neat_key"
+const relationRowKeyMetadataColumn = "__neat_relation_row_key"
 
 type relationLoadedRow struct {
-	value       reflect.Value
-	key         any
-	keyIdentity string
+	value          reflect.Value
+	key            any
+	keyIdentity    string
+	rawKeyIdentity string
 }
 
 func relationBatchSizeForValues(q *Query, values []any) int {
 	return relationInBatchSize(q)
+}
+
+func relationUsesValuesKeyInput(q *Query) bool {
+	return q.driver == nil || q.driver.Dialect() == "sqlite" || q.driver.Dialect() == "turso"
+}
+
+func relationKeyInputOrdinalColumnName(q *Query) string {
+	if relationUsesValuesKeyInput(q) {
+		return "column2"
+	}
+	return relationKeyInputOrdinalColumn
+}
+
+func relationKeyInputKeyColumnName(q *Query) string {
+	if relationUsesValuesKeyInput(q) {
+		return "column1"
+	}
+	return relationKeyInputKeyColumn
+}
+
+func relationUsesMaterializedKeyInput(q *Query) bool {
+	if q.driver == nil {
+		return true
+	}
+	switch q.driver.Dialect() {
+	case "sqlite", "turso", "mysql":
+		return true
+	default:
+		return false
+	}
 }
 
 func relationSupportsKeyInputJoin(q *Query) bool {
@@ -395,35 +427,58 @@ func relationQualifiedColumn(q *Query, column string) string {
 	return builder.quoteIdentifier(qualifier + "." + column)
 }
 
-func relationKeyInputUnionSQL(q *Query, count int) string {
+func relationKeyInputUnionSQL(q *Query, count int, materializeKeys bool) string {
 	builder := NewBuilder(q)
-	ordinalColumn := builder.quoteIdentifier(relationKeyInputOrdinalColumn)
+	ordinalColumn := builder.quoteIdentifier(relationKeyInputOrdinalColumnName(q))
+	keyColumn := builder.quoteIdentifier(relationKeyInputKeyColumnName(q))
+	if materializeKeys && relationUsesValuesKeyInput(q) {
+		rows := make([]string, count)
+		for i := 0; i < count; i++ {
+			rows[i] = fmt.Sprintf("(?, %d)", i)
+		}
+		return "(VALUES " + strings.Join(rows, ", ") + ")"
+	}
 	fromDual := ""
 	if q.driver != nil && q.driver.Dialect() == "oracle" {
 		fromDual = " FROM DUAL"
 	}
 	selects := make([]string, count)
 	for i := 0; i < count; i++ {
-		selects[i] = fmt.Sprintf("SELECT %d AS %s%s", i, ordinalColumn, fromDual)
+		if materializeKeys {
+			selects[i] = fmt.Sprintf("SELECT ? AS %s, %d AS %s%s", keyColumn, i, ordinalColumn, fromDual)
+		} else {
+			selects[i] = fmt.Sprintf("SELECT %d AS %s%s", i, ordinalColumn, fromDual)
+		}
 	}
 	return strings.Join(selects, " UNION ALL ")
 }
 
 func addRelationKeyInputJoin(relatedQuery *Query, column string, values []any) {
 	builder := NewBuilder(relatedQuery)
-	inputSQL := relationKeyInputUnionSQL(relatedQuery, len(values))
+	materializeKeys := relationUsesMaterializedKeyInput(relatedQuery)
+	inputSQL := relationKeyInputUnionSQL(relatedQuery, len(values), materializeKeys)
 	inputAlias := builder.quoteIdentifier(relationKeyInputAlias)
-	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
+	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumnName(relatedQuery))
+	inputKey := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputKeyColumnName(relatedQuery))
 	targetColumn := relationQualifiedColumn(relatedQuery, column)
-	conditions := make([]string, len(values))
-	for i := range values {
-		conditions[i] = fmt.Sprintf("(%s = ? AND %s = %d)", targetColumn, inputOrdinal, i)
+	joinCondition := ""
+	if materializeKeys {
+		joinCondition = fmt.Sprintf("%s = %s", targetColumn, inputKey)
+	} else {
+		conditions := make([]string, len(values))
+		for i := range values {
+			conditions[i] = fmt.Sprintf("(%s = ? AND %s = %d)", targetColumn, inputOrdinal, i)
+		}
+		joinCondition = strings.Join(conditions, " OR ")
 	}
-	joinSQL := fmt.Sprintf("(%s) %s ON %s", inputSQL, inputAlias, strings.Join(conditions, " OR "))
-	relatedQuery.Join(joinSQL, values...)
+	joinSQL := fmt.Sprintf("(%s) %s ON %s", inputSQL, inputAlias, joinCondition)
+	relatedQuery.Join(joinSQL, builder.convertTimeArgs(values)...)
 }
 
 func qualifyRelationWildcardSelect(relatedQuery *Query) {
+	if relatedQuery.driver == nil || relatedQuery.driver.Dialect() != "oracle" {
+		return
+	}
 	builder := NewBuilder(relatedQuery)
 	for i, selectedColumn := range relatedQuery.selects {
 		if selectedColumn.expr != "*" {
@@ -439,9 +494,15 @@ func qualifyRelationWildcardSelect(relatedQuery *Query) {
 func addRelationOrdinalMetadataSelect(relatedQuery *Query) {
 	qualifyRelationWildcardSelect(relatedQuery)
 	builder := NewBuilder(relatedQuery)
-	ordinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
+	ordinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumnName(relatedQuery))
 	alias := builder.quoteIdentifier(relationKeyMetadataColumn)
 	relatedQuery.Select(fmt.Sprintf("%s AS %s", ordinal, alias))
+}
+
+func addRelationRowKeyMetadataSelect(relatedQuery *Query, column string) {
+	builder := NewBuilder(relatedQuery)
+	alias := builder.quoteIdentifier(relationRowKeyMetadataColumn)
+	relatedQuery.Select(fmt.Sprintf("%s AS %s", relationQualifiedColumn(relatedQuery, column), alias))
 }
 
 func addRelationRawKeyMetadataSelect(relatedQuery *Query, column string) {
@@ -478,7 +539,7 @@ func relationKeyOrdinal(value any) (int, bool) {
 	return 0, false
 }
 
-func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, relationType reflect.Type, relation, kind string) ([]relationLoadedRow, error) {
+func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, relationType reflect.Type, relation, kind string, metadataRequired ...bool) ([]relationLoadedRow, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("database connection is nil")
 	}
@@ -503,13 +564,17 @@ func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, rel
 		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for %s relation %s: %w", kind, relation, err))
 	}
 	metadataIndex := -1
+	rowKeyMetadataIndex := -1
 	for i, column := range columns {
 		if strings.EqualFold(column, relationKeyMetadataColumn) {
 			metadataIndex = i
-			break
+		}
+		if strings.EqualFold(column, relationRowKeyMetadataColumn) {
+			rowKeyMetadataIndex = i
 		}
 	}
-	if metadataIndex < 0 {
+	requireMetadata := len(metadataRequired) == 0 || metadataRequired[0]
+	if requireMetadata && metadataIndex < 0 {
 		return nil, fmt.Errorf("relation key metadata column missing for %s relation %s", kind, relation)
 	}
 
@@ -519,13 +584,23 @@ func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, rel
 		destValue := dest.Elem()
 		values := structScanDests(destValue, columns)
 		var metadataValue any
-		values[metadataIndex] = &metadataValue
+		var rowKeyMetadataValue any
+		if metadataIndex >= 0 {
+			values[metadataIndex] = &metadataValue
+		}
+		if rowKeyMetadataIndex >= 0 {
+			values[rowKeyMetadataIndex] = &rowKeyMetadataValue
+		}
 		if err := rows.Scan(values...); err != nil {
 			return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for %s relation %s: %w", kind, relation, err))
 		}
 		copyScanResults(destValue, columns, values)
 		key := normalizeScanValue(metadataValue)
-		result = append(result, relationLoadedRow{value: destValue, key: key, keyIdentity: relationKeyIdentity(key)})
+		rawKeyIdentity := ""
+		if rowKeyMetadataIndex >= 0 {
+			rawKeyIdentity = relationKeyIdentity(normalizeScanValue(rowKeyMetadataValue))
+		}
+		result = append(result, relationLoadedRow{value: destValue, key: key, keyIdentity: relationKeyIdentity(key), rawKeyIdentity: rawKeyIdentity})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating %s relation %s rows: %w", kind, relation, err))
@@ -537,8 +612,32 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 	if len(values) == 0 {
 		return nil, nil
 	}
-	chunks := chunkRelationValues(values, relationBatchSizeForValues(q, values))
+	useUnmaterializedJoinRows := q.driver != nil && q.driver.Dialect() == "oracle" && baseQuery != nil && len(baseQuery.joins) > 0
 	rows := make([]relationLoadedRow, 0)
+	if useUnmaterializedJoinRows {
+		for _, value := range values {
+			relatedQuery, err := buildQuery()
+			if err != nil {
+				return nil, err
+			}
+			groupRelationWheres(relatedQuery)
+			prependRelationMembership(relatedQuery, keyColumn, []any{value})
+			valueRows, err := q.executeRelationSelect(conn, relatedQuery, relationType, node.path, kind, false)
+			if err != nil {
+				return nil, err
+			}
+			keyIdentity := relationKeyIdentity(value)
+			for rowIndex, row := range valueRows {
+				row.key = value
+				row.keyIdentity = keyIdentity
+				valueRows[rowIndex] = row
+			}
+			rows = append(rows, valueRows...)
+		}
+		return rows, nil
+	}
+
+	chunks := chunkRelationValues(values, relationBatchSizeForValues(q, values))
 	for i, chunk := range chunks {
 		relatedQuery := baseQuery
 		if i > 0 || relatedQuery == nil {
@@ -551,8 +650,14 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 		groupRelationWheres(relatedQuery)
 		useInputJoin := relationSupportsKeyInputJoin(q)
 		if useInputJoin {
+			if !relationUsesMaterializedKeyInput(q) {
+				prependRelationMembership(relatedQuery, keyColumn, chunk)
+			}
 			addRelationKeyInputJoin(relatedQuery, keyColumn, chunk)
 			addRelationOrdinalMetadataSelect(relatedQuery)
+			if kind == "many-to-many" {
+				addRelationRowKeyMetadataSelect(relatedQuery, keyColumn)
+			}
 		} else {
 			prependRelationMembership(relatedQuery, keyColumn, chunk)
 			addRelationRawKeyMetadataSelect(relatedQuery, keyColumn)
@@ -894,21 +999,32 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 	}
 	builder := NewBuilder(q)
 	inputAlias := builder.quoteIdentifier(relationKeyInputAlias)
-	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
+	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumnName(q))
 	foreignPivotKey := builder.quoteIdentifier(cfg.ForeignPivotKey)
 	relatedPivotKey := builder.quoteIdentifier(cfg.RelatedPivotKey)
 	pivotTable := builder.quoteIdentifier(cfg.PivotTable)
 	for _, chunk := range chunkRelationValues(parentIDs, relationBatchSizeForValues(q, parentIDs)) {
 		useInputJoin := relationSupportsKeyInputJoin(q)
 		pivotSQL := ""
+		duplicateKeyArgs := false
 		if useInputJoin {
-			inputSQL := relationKeyInputUnionSQL(q, len(chunk))
-			conditions := make([]string, len(chunk))
-			for i := range chunk {
-				conditions[i] = fmt.Sprintf("(%s = %s AND %s = %d)", foreignPivotKey, placeholder(i+1), inputOrdinal, i)
+			materializeKeys := relationUsesMaterializedKeyInput(q)
+			inputSQL := relationKeyInputUnionSQL(q, len(chunk), materializeKeys)
+			if materializeKeys {
+				inputKey := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputKeyColumnName(q))
+				pivotSQL = fmt.Sprintf("SELECT %s, %s FROM %s JOIN (%s) %s ON %s = %s",
+					inputOrdinal, relatedPivotKey, pivotTable, inputSQL, inputAlias, foreignPivotKey, inputKey)
+			} else {
+				conditions := make([]string, len(chunk))
+				membershipPlaceholders := make([]string, len(chunk))
+				for i := range chunk {
+					conditions[i] = fmt.Sprintf("(%s = %s AND %s = %d)", foreignPivotKey, placeholder(i+1), inputOrdinal, i)
+					membershipPlaceholders[i] = placeholder(len(chunk) + i + 1)
+				}
+				pivotSQL = fmt.Sprintf("SELECT %s, %s FROM %s JOIN (%s) %s ON %s WHERE %s IN (%s)",
+					inputOrdinal, relatedPivotKey, pivotTable, inputSQL, inputAlias, strings.Join(conditions, " OR "), foreignPivotKey, strings.Join(membershipPlaceholders, ", "))
+				duplicateKeyArgs = true
 			}
-			pivotSQL = fmt.Sprintf("SELECT %s, %s FROM %s JOIN (%s) %s ON %s",
-				inputOrdinal, relatedPivotKey, pivotTable, inputSQL, inputAlias, strings.Join(conditions, " OR "))
 		} else {
 			placeholders := make([]string, len(chunk))
 			for i := range chunk {
@@ -918,6 +1034,10 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 				foreignPivotKey, relatedPivotKey, pivotTable, foreignPivotKey, strings.Join(placeholders, ", "))
 		}
 		queryArgs := append([]any{}, chunk...)
+		if duplicateKeyArgs {
+			queryArgs = append(queryArgs, chunk...)
+		}
+		queryArgs = builder.convertTimeArgs(queryArgs)
 		ctx, cancel := q.timeoutContext()
 		start := time.Now()
 		rows, err := conn.QueryContext(ctx, pivotSQL, queryArgs...)
@@ -1065,12 +1185,17 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 	}
 
 	type orderedRow struct {
-		key   string
-		value reflect.Value
+		key    string
+		rawKey string
+		value  reflect.Value
 	}
 	orderedRows := make([]orderedRow, 0, len(rows))
 	for _, row := range rows {
-		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, value: row.value})
+		rawKey := row.rawKeyIdentity
+		if rawKey == "" {
+			rawKey = row.keyIdentity
+		}
+		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, rawKey: rawKey, value: row.value})
 	}
 
 	for i, parent := range parents {
@@ -1080,10 +1205,13 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 		}
 		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
 		parentMembership := membership[parentKeys.parentKeys[i]]
+		attachedRows := make(map[string]bool)
 		for _, row := range orderedRows {
-			if parentMembership[row.key] {
-				slice = appendRelationRow(slice, row.value)
+			if !parentMembership[row.key] || attachedRows[row.rawKey] {
+				continue
 			}
+			attachedRows[row.rawKey] = true
+			slice = appendRelationRow(slice, row.value)
 		}
 		parentField.Set(slice)
 	}

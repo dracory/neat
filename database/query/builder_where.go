@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/dracory/neat/contracts/database/orm"
@@ -33,27 +34,19 @@ func toAnySlice(v any) ([]any, bool) {
 	return out, true
 }
 
+var sliceInPlaceholderPattern = regexp.MustCompile(`(?i)\b(IN\s*)(?:\(\s*\?\s*\)|\?)`)
+
 // expandInPlaceholders replaces the placeholder in an IN/NOT IN clause with
 // multiple placeholders, one per slice element. It handles both "IN (?)" and
 // "IN ?" patterns (with or without parentheses).
 // Returns the original query unchanged if no IN pattern is found.
 func expandInPlaceholders(query string, placeholders []string) string {
 	expanded := "(" + strings.Join(placeholders, ", ") + ")"
-	// First try the "(?)" pattern (used by WhereIn/WhereNotIn)
-	if strings.Contains(query, "(?)") {
-		return strings.Replace(query, "(?)", expanded, 1)
+	match := sliceInPlaceholderPattern.FindStringSubmatchIndex(query)
+	if match == nil {
+		return query
 	}
-	// Then try the " IN ?" or " NOT IN ?" pattern (used by raw Where)
-	upper := strings.ToUpper(query)
-	if idx := strings.Index(upper, " IN ?"); idx >= 0 {
-		// idx+4 is the position of "?"; replace it with the expanded placeholders
-		return query[:idx+4] + expanded + query[idx+5:]
-	}
-	if idx := strings.Index(upper, " NOT IN ?"); idx >= 0 {
-		return query[:idx+8] + expanded + query[idx+9:]
-	}
-	// No IN pattern found — return unchanged to avoid corrupting unrelated placeholders
-	return query
+	return query[:match[0]] + query[match[2]:match[3]] + expanded + query[match[1]:]
 }
 
 func expandSliceWhereArgument(query string, args []any) (string, []any) {
@@ -64,9 +57,7 @@ func expandSliceWhereArgument(query string, args []any) (string, []any) {
 	if !ok {
 		return query, args
 	}
-	upper := strings.ToUpper(query)
-	eligible := strings.Contains(query, "(?)") || strings.Contains(upper, " IN ?") || strings.Contains(upper, " NOT IN ?")
-	if !eligible {
+	if !sliceInPlaceholderPattern.MatchString(query) {
 		return query, args
 	}
 	placeholders := make([]string, len(slice))

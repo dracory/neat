@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dracory/neat/contracts/database/orm"
+	neatdriver "github.com/dracory/neat/database/driver"
 	_ "modernc.org/sqlite"
 )
 
@@ -694,6 +696,88 @@ func TestEagerLoadingSplitsLargeKeyBatches(t *testing.T) {
 	}
 }
 
+func TestEagerLoadingMatchesSQLiteTimestampKeys(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id DATETIME PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id DATETIME)",
+		"INSERT INTO users (id) VALUES ('2026-10-03 05:42:45')",
+		"INSERT INTO posts (id, user_id) VALUES (1, '2026-10-03 05:42:45')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID     int
+		UserID time.Time
+	}
+	type User struct {
+		ID    time.Time
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, neatdriver.NewSQLite(), "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Posts").Find(&users); err != nil {
+		t.Fatalf("timestamp-key eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 {
+		t.Fatalf("timestamp-key relation was not attached: %+v", users)
+	}
+}
+
+func TestEagerLoadingConstraintJoinColumnsRemainSelected(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER)",
+		"CREATE TABLE captions (post_id INTEGER, caption TEXT)",
+		"INSERT INTO users (id) VALUES (1)",
+		"INSERT INTO posts (id, user_id) VALUES (1, 1)",
+		"INSERT INTO captions (post_id, caption) VALUES (1, 'joined caption')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID      int
+		UserID  int
+		Caption string
+	}
+	type User struct {
+		ID    int
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	err = q.Model(&User{}).With("Posts", func(q orm.Query) orm.Query {
+		return q.LeftJoin("captions ON captions.post_id = posts.id")
+	}).Find(&users)
+	if err != nil {
+		t.Fatalf("joined eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 || users[0].Posts[0].Caption != "joined caption" {
+		t.Fatalf("joined caption was not scanned: %+v", users)
+	}
+}
+
 func TestWithAcceptsMultipleRelationNames(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -1214,7 +1298,7 @@ func TestManyToManyEagerLoadingUsesDatabaseKeyEquality(t *testing.T) {
 		"CREATE TABLE account_roles (account_code TEXT COLLATE NOCASE NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL)",
 		"INSERT INTO accounts (code) VALUES ('acme')",
 		"INSERT INTO roles (code, name) VALUES ('editor', 'Editor')",
-		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor'), ('Acme', 'editor')",
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
