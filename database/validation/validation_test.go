@@ -306,3 +306,60 @@ func TestGormColumnStillPreferred(t *testing.T) {
 		t.Fatalf("expected gorm column field name, got %#v", errs)
 	}
 }
+
+func TestNestedPointerStructValidation(t *testing.T) {
+	type profile struct {
+		DisplayName string `validate:"required"`
+	}
+	type input struct {
+		Profile *profile
+	}
+
+	errs := validationErrors(t, Validate(&input{Profile: &profile{}}))
+	if !errs.Has("profile.display_name") {
+		t.Fatalf("expected nested pointer field error, got %#v", errs)
+	}
+}
+
+func TestInterfaceHeldPointerStructValidation(t *testing.T) {
+	type profile struct {
+		DisplayName string `validate:"required"`
+	}
+	type input struct {
+		Profile any
+	}
+
+	errs := validationErrors(t, Validate(&input{Profile: &profile{}}))
+	if !errs.Has("profile.display_name") {
+		t.Fatalf("expected interface-held nested field error, got %#v", errs)
+	}
+}
+
+func TestOmitEmptySkipsZeroNestedStruct(t *testing.T) {
+	type address struct {
+		Postcode string `validate:"required"`
+		City     string
+	}
+	type input struct {
+		Address address `validate:"omitempty"`
+	}
+
+	if err := Validate(&input{}); err != nil {
+		t.Fatalf("expected zero optional address to be omitted, got %v", err)
+	}
+}
+
+func TestOmitEmptyStillValidatesPartialNestedStruct(t *testing.T) {
+	type address struct {
+		Postcode string `validate:"required"`
+		City     string
+	}
+	type input struct {
+		Address address `validate:"omitempty"`
+	}
+
+	errs := validationErrors(t, Validate(&input{Address: address{City: "London"}}))
+	if !errs.Has("address.postcode") {
+		t.Fatalf("expected partial address child error, got %#v", errs)
+	}
+}

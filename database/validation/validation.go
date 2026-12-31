@@ -229,17 +229,6 @@ func (v *Validator) snapshot() (map[string]RuleFunc, map[string]map[string]strin
 }
 
 func validateStruct(value reflect.Value, prefix string, groups map[string]bool, rules map[string]RuleFunc, translations map[string]map[string]string, locale string, seen map[visitKey]bool) []FieldError {
-	keys := valueIdentities(value)
-	for _, key := range keys {
-		if seen[key] {
-			return nil
-		}
-	}
-	for _, key := range keys {
-		seen[key] = true
-		defer delete(seen, key)
-	}
-
 	value = dereference(value)
 	if !value.IsValid() || value.Kind() != reflect.Struct {
 		return nil
@@ -267,7 +256,8 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 			fieldName = prefix + "." + fieldName
 		}
 
-		result = append(result, validateRuleTag(structField.Tag.Get("validate"), fieldName, fieldValue, rules, translations, locale)...)
+		tagErrors, omitted := validateRuleTag(structField.Tag.Get("validate"), fieldName, fieldValue, rules, translations, locale)
+		result = append(result, tagErrors...)
 
 		groupNames := make([]string, 0, len(groups))
 		for group := range groups {
@@ -275,22 +265,24 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 		}
 		sort.Strings(groupNames)
 		for _, group := range groupNames {
-			result = append(result, validateRuleTag(structField.Tag.Get("validate_"+group), fieldName, fieldValue, rules, translations, locale)...)
+			tagErrors, groupOmitted := validateRuleTag(structField.Tag.Get("validate_"+group), fieldName, fieldValue, rules, translations, locale)
+			result = append(result, tagErrors...)
+			omitted = omitted || groupOmitted
 		}
 
-		if isNestedStruct(fieldValue) {
+		if isNestedStruct(fieldValue) && !omitted {
 			result = append(result, validateStruct(fieldValue, fieldName, groups, rules, translations, locale, seen)...)
 		}
 	}
 	return result
 }
 
-func validateRuleTag(tag string, fieldName string, fieldValue reflect.Value, rules map[string]RuleFunc, translations map[string]map[string]string, locale string) []FieldError {
+func validateRuleTag(tag string, fieldName string, fieldValue reflect.Value, rules map[string]RuleFunc, translations map[string]map[string]string, locale string) ([]FieldError, bool) {
 	result := make([]FieldError, 0)
 	for _, definition := range parseTagRules(tag) {
 		if definition.name == "omitempty" {
 			if !requiredRule(fieldValueInterface(fieldValue), "") {
-				return result
+				return result, true
 			}
 			continue
 		}
@@ -313,35 +305,12 @@ func validateRuleTag(tag string, fieldName string, fieldValue reflect.Value, rul
 			})
 		}
 	}
-	return result
+	return result, false
 }
 
 type visitKey struct {
 	typeOfValue reflect.Type
 	pointer     uintptr
-}
-
-func valueIdentities(value reflect.Value) []visitKey {
-	if !value.IsValid() {
-		return nil
-	}
-
-	keys := make([]visitKey, 0, 2)
-	current := value
-	for current.IsValid() && current.Kind() == reflect.Interface {
-		if current.IsNil() {
-			return keys
-		}
-		current = current.Elem()
-	}
-	if current.IsValid() && current.Kind() == reflect.Pointer {
-		if current.IsNil() {
-			return keys
-		}
-		keys = append(keys, visitKey{typeOfValue: current.Type().Elem(), pointer: current.Pointer()})
-	}
-
-	return keys
 }
 
 type parsedRule struct {
