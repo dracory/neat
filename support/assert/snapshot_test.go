@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestVerifySnapshotMissingMismatchAndUpdate(t *testing.T) {
@@ -84,5 +85,29 @@ func TestSnapshotPathIsCollisionResistant(t *testing.T) {
 			t.Fatalf("%s and %s share snapshot path %q", previous, label, path)
 		}
 		seen[path] = label
+	}
+}
+
+func TestSnapshotPathCapsLongNamesAtFilenameLimit(t *testing.T) {
+	tests := map[string]string{
+		"ascii":     strings.Repeat("a", 300),
+		"multibyte": strings.Repeat("", 100),
+	}
+
+	for label, testName := range tests {
+		path := snapshotPathForNames(testName, "snapshot", t.TempDir())
+		filename := filepath.Base(path)
+		if len(filename) > 255 {
+			t.Errorf("%s filename is %d bytes: %q", label, len(filename), filename)
+		}
+		if !utf8.ValidString(filename) {
+			t.Errorf("%s filename is invalid UTF-8: %q", label, filename)
+		}
+	}
+
+	first := snapshotPathForNames(strings.Repeat("a", 300)+"first", "", t.TempDir())
+	second := snapshotPathForNames(strings.Repeat("a", 300)+"second", "", t.TempDir())
+	if filepath.Base(first) == filepath.Base(second) {
+		t.Error("truncated snapshot paths should remain distinct through their identity hash")
 	}
 }

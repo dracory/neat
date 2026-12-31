@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// positionalRows is a scan target that preserves column order and duplicate labels.
 type positionalRows struct {
 	Columns []string
 	Rows    [][]any
@@ -242,6 +243,7 @@ func (q *Query) scanRows(rows *sql.Rows, dest any) error {
 	return fmt.Errorf("unsupported destination type: %T", dest)
 }
 
+// scanRowsPositional scans rows as positional values without label-based deduplication.
 func scanRowsPositional(rows *sql.Rows, target *positionalRows) error {
 	columns, err := rows.Columns()
 	if err != nil {

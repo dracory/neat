@@ -6,6 +6,7 @@ import (
 	"github.com/dracory/neat/contracts/database/orm"
 )
 
+// querySnapshot is the versioned JSON payload stored for query output.
 type querySnapshot struct {
 	Version int      `json:"version"`
 	Kind    string   `json:"kind"`
@@ -14,6 +15,7 @@ type querySnapshot struct {
 	Rows    [][]any  `json:"rows"`
 }
 
+// positionalRowsQuery exposes row values without collapsing duplicate column labels.
 type positionalRowsQuery interface {
 	GetPositionalRows() ([]string, [][]any, error)
 }

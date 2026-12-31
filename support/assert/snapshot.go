@@ -13,19 +13,24 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // UpdateSnapshotsEnv is the environment variable that enables snapshot updates.
 // Set it to 1, true, or yes to create or refresh snapshots.
 const UpdateSnapshotsEnv = "UPDATE_SNAPSHOTS"
 
+// defaultSnapshotDirectory is the conventional location for checked-in snapshots.
 const defaultSnapshotDirectory = "testdata/snapshots"
 
 var (
-	errSnapshotMissing  = errors.New("snapshot missing")
+	// errSnapshotMissing reports that no stored snapshot exists.
+	errSnapshotMissing = errors.New("snapshot missing")
+	// errSnapshotMismatch reports that current output differs from the stored snapshot.
 	errSnapshotMismatch = errors.New("snapshot mismatch")
 )
 
+// snapshotConfig contains the resolved options for one snapshot assertion.
 type snapshotConfig struct {
 	directory string
 	name      string
@@ -48,6 +53,7 @@ func WithSnapshotName(name string) SnapshotOption {
 	}
 }
 
+// newSnapshotConfig resolves assertion options over the default configuration.
 func newSnapshotConfig(options []SnapshotOption) snapshotConfig {
 	config := snapshotConfig{directory: defaultSnapshotDirectory}
 	for _, option := range options {
@@ -56,6 +62,7 @@ func newSnapshotConfig(options []SnapshotOption) snapshotConfig {
 	return config
 }
 
+// assertSnapshot serializes payload deterministically and compares it with its file.
 func assertSnapshot(tb testing.TB, payload any, options []SnapshotOption) {
 	tb.Helper()
 
@@ -72,6 +79,7 @@ func assertSnapshot(tb testing.TB, payload any, options []SnapshotOption) {
 	}
 }
 
+// verifySnapshot updates or verifies one snapshot depending on UPDATE_SNAPSHOTS.
 func verifySnapshot(path string, actual []byte) error {
 	if snapshotsUpdateEnabled() {
 		if err := writeSnapshot(path, actual); err != nil {
@@ -93,10 +101,12 @@ func verifySnapshot(path string, actual []byte) error {
 	return nil
 }
 
+// snapshotPath returns the snapshot path for the current test.
 func snapshotPath(tb testing.TB, config snapshotConfig) string {
 	return snapshotPathForNames(tb.Name(), config.name, config.directory)
 }
 
+// snapshotPathForNames returns a readable collision-resistant path bounded by filename limits.
 func snapshotPathForNames(testName, snapshotName, directory string) string {
 	displayName := sanitizeSnapshotName(testName)
 	if snapshotName != "" {
@@ -106,9 +116,28 @@ func snapshotPathForNames(testName, snapshotName, directory string) string {
 	identity := strconv.Quote(testName) + strconv.Quote(snapshotName)
 	sum := sha256.Sum256([]byte(identity))
 	hash := fmt.Sprintf("%x", sum)[:12]
+	displayName = truncateSnapshotDisplayName(displayName, 232)
 	return filepath.Join(directory, displayName+"_"+hash+".snap.json")
 }
 
+// truncateSnapshotDisplayName truncates a readable name without splitting UTF-8 characters.
+func truncateSnapshotDisplayName(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+
+	end := 0
+	for index, r := range name {
+		width := utf8.RuneLen(r)
+		if index+width > maxBytes {
+			break
+		}
+		end = index + width
+	}
+	return name[:end]
+}
+
+// sanitizeSnapshotName converts arbitrary test text into filename-safe readable text.
 func sanitizeSnapshotName(name string) string {
 	var result strings.Builder
 	lastUnderscore := false
@@ -131,6 +160,7 @@ func sanitizeSnapshotName(name string) string {
 	return sanitized
 }
 
+// snapshotsUpdateEnabled reports whether snapshot files may be created or refreshed.
 func snapshotsUpdateEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(UpdateSnapshotsEnv))) {
 	case "1", "true", "yes":
@@ -140,6 +170,7 @@ func snapshotsUpdateEnabled() bool {
 	}
 }
 
+// writeSnapshot atomically writes snapshot contents with conventional file permissions.
 func writeSnapshot(path string, contents []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

@@ -25,7 +25,7 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 | 2 | [Query Caching](completed/query-caching.md) | Completed | — | — | — | — |
 | 3 | [Advanced Scopes](completed/advanced-scopes.md) | Completed | — | — | — | — |
 | 4 | [Better Error Messages](completed/better-error-messages.md) | Completed | — | — | — | — |
-| 6 | [CLI Tools](cli-tools.md) | Not Started | Medium | High | Medium | High |
+| 6 | [CLI Tools](cli-tools.md) | Rejected | — | — | — | — |
 | 7 | [Query Optimization](query-optimization.md) | Partially Done | High | High | Medium | High |
 | 8 | [Benchmark Suite](completed/benchmark-suite.md) | Completed | — | — | — | — |
 | 11 | [Property-Based Testing](completed/property-based-testing.md) | Completed | — | — | — | — |
@@ -43,6 +43,7 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 - **IDE Support (#5)**: High effort for a Go ORM where `gopls` already provides strong autocomplete. A custom language server is a large undertaking with limited payoff versus core ORM work.
 - **Admin Panel (#18)**: High effort with low ROI for a Go ORM. Better suited as a separate project. Existing tools (pgAdmin, Adminer, TablePlus) cover most admin needs.
 - **Schema Inspector (#19)**: External tools (DBeaver, TablePlus, dbdiagram.io) already do this well. Medium effort for functionality that overlaps with mature existing tools.
+- **CLI Tools (#6)**: Rejected by maintainer decision.
 - **Migration Guides (#13)**: Covered by the 18 side-by-side comparison pages in `docs/comparison/` and the completed sugar-methods proposals.
 - **Interactive Examples (#14)**: Covered by the 27 runnable examples in `examples/`.
 
@@ -54,7 +55,6 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ### Phase 1 (Core Features - Medium Effort, High Impact)
 - ~~ManyToMany Relationships~~ — completed (moved to `completed/`)
-- [CLI Tools](cli-tools.md)
 - [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
 - [Validation](validation.md)
 - [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
@@ -85,10 +85,9 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Open Questions
 
-1. Should CLI tools be part of core or a separate package? — **Still open.**
-2. What validation library should we use or build our own? — **Still open.**
-3. Should we support multiple cache backends out of the box? — **Still open.**
-4. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
+1. What validation library should we use or build our own? — **Still open.**
+2. Should we support multiple cache backends out of the box? — **Still open.**
+3. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
 
 ---
 

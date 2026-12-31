@@ -10,6 +10,7 @@ import (
 	"github.com/dracory/neat/database/migrator"
 )
 
+// schemaSnapshot is the versioned JSON payload stored for a migration schema.
 type schemaSnapshot struct {
 	Version     int                   `json:"version"`
 	Kind        string                `json:"kind"`
@@ -19,6 +20,7 @@ type schemaSnapshot struct {
 	Views       []schemaViewSnapshot  `json:"views"`
 }
 
+// schemaTableSnapshot contains stable table metadata independent of database-specific ordering.
 type schemaTableSnapshot struct {
 	Collation   string                     `json:"collation"`
 	Comment     *string                    `json:"comment"`
@@ -30,6 +32,7 @@ type schemaTableSnapshot struct {
 	ForeignKeys []schemaForeignKeySnapshot `json:"foreignKeys"`
 }
 
+// schemaColumnSnapshot contains the column attributes captured in a schema snapshot.
 type schemaColumnSnapshot struct {
 	Autoincrement bool   `json:"autoincrement"`
 	Collation     string `json:"collation"`
@@ -41,6 +44,7 @@ type schemaColumnSnapshot struct {
 	TypeName      string `json:"typeName"`
 }
 
+// schemaIndexSnapshot contains the index attributes captured in a schema snapshot.
 type schemaIndexSnapshot struct {
 	Columns []string `json:"columns"`
 	Name    string   `json:"name"`
@@ -49,6 +53,7 @@ type schemaIndexSnapshot struct {
 	Unique  bool     `json:"unique"`
 }
 
+// schemaForeignKeySnapshot contains the foreign-key attributes captured in a schema snapshot.
 type schemaForeignKeySnapshot struct {
 	Name           string   `json:"name"`
 	Columns        []string `json:"columns"`
@@ -59,12 +64,14 @@ type schemaForeignKeySnapshot struct {
 	OnDelete       string   `json:"onDelete"`
 }
 
+// schemaViewSnapshot contains the view attributes captured in a schema snapshot.
 type schemaViewSnapshot struct {
 	Name       string `json:"name"`
 	Schema     string `json:"schema"`
 	Definition string `json:"definition"`
 }
 
+// physicalSchemaInspector exposes metadata lookups for physical table identities.
 type physicalSchemaInspector interface {
 	GetColumnsPhysical(schemaName, table string) ([]contractsschema.Column, error)
 	GetIndexesPhysical(schemaName, table string) ([]contractsschema.Index, error)
@@ -95,6 +102,7 @@ func SchemaSnapshot(tb testing.TB, migration migrator.MigrationInterface, option
 	assertSnapshot(tb, payload, options)
 }
 
+// captureSchema collects deterministic table and view metadata for a migrated schema.
 func captureSchema(schema contractsschema.Schema, signature, description string) (schemaSnapshot, error) {
 	inspector, ok := schema.(physicalSchemaInspector)
 	if !ok {
@@ -182,6 +190,7 @@ func captureSchema(schema contractsschema.Schema, signature, description string)
 	return result, nil
 }
 
+// snapshotColumns converts schema columns into their stable JSON representation.
 func snapshotColumns(columns []contractsschema.Column) []schemaColumnSnapshot {
 	result := make([]schemaColumnSnapshot, 0, len(columns))
 	for _, column := range columns {
@@ -199,6 +208,7 @@ func snapshotColumns(columns []contractsschema.Column) []schemaColumnSnapshot {
 	return result
 }
 
+// snapshotIndexes converts schema indexes into their stable JSON representation.
 func snapshotIndexes(indexes []contractsschema.Index) []schemaIndexSnapshot {
 	result := make([]schemaIndexSnapshot, 0, len(indexes))
 	for _, index := range indexes {
@@ -214,6 +224,7 @@ func snapshotIndexes(indexes []contractsschema.Index) []schemaIndexSnapshot {
 	return result
 }
 
+// snapshotForeignKeys converts schema foreign keys into their stable JSON representation.
 func snapshotForeignKeys(foreignKeys []contractsschema.ForeignKey) []schemaForeignKeySnapshot {
 	result := make([]schemaForeignKeySnapshot, 0, len(foreignKeys))
 	for _, foreignKey := range foreignKeys {
