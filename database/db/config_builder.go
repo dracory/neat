@@ -342,12 +342,38 @@ func (b *ConfigBuilder) buildMySQLDSN() (string, error) {
 	if b.config.Loc != "" {
 		params = append(params, "loc="+url.QueryEscape(b.config.Loc))
 	}
+	if tlsMode := mysqlTLSConfig(b.config.SSLMode); tlsMode != "" {
+		params = append(params, "tls="+url.QueryEscape(tlsMode))
+	}
 
 	if len(params) > 0 {
 		dsn += "?" + strings.Join(params, "&")
 	}
 
 	return dsn, nil
+}
+
+// mysqlTLSConfig maps the generic SSLMode values to go-sql-driver's tls
+// parameter. require means encryption is mandatory but the certificate is not
+// verified, matching PostgreSQL and MySQL semantics; verify-ca and verify-full
+// use the driver's verified TLS mode because it has no CA-only built-in mode.
+// Native tls values and custom registered TLS config names pass through.
+func mysqlTLSConfig(sslMode string) string {
+	trimmed := strings.TrimSpace(sslMode)
+	switch strings.ToLower(trimmed) {
+	case "":
+		return ""
+	case "disable":
+		return "false"
+	case "allow", "prefer":
+		return "preferred"
+	case "require":
+		return "skip-verify"
+	case "verify-ca", "verify-full":
+		return "true"
+	default:
+		return trimmed
+	}
 }
 
 // buildPostgresDSN builds a PostgreSQL DSN string in URL form.

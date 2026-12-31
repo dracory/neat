@@ -112,8 +112,7 @@ func TestSSL_PostgreSQL_SSLModeDefault(t *testing.T) {
 }
 
 func TestSSL_MySQL_TLSConfiguration(t *testing.T) {
-	// MySQL doesn't use SSLMode in the same way as PostgreSQL
-	// It uses TLS parameters in the DSN
+	// MySQL uses TLS parameters in the DSN rather than PostgreSQL's sslmode.
 	config := db.ConnectionConfig{
 		Driver:   contractsdb.DriverMysql,
 		Host:     "localhost",
@@ -244,7 +243,7 @@ func TestSSL_ConnectionConfig_SSLMode(t *testing.T) {
 			sslMode: "disable",
 		},
 		{
-			name:    "MySQL with SSLMode (ignored)",
+			name:    "MySQL with SSLMode",
 			driver:  contractsdb.DriverMysql,
 			sslMode: "require",
 		},

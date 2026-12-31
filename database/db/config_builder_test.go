@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strings"
 	"testing"
 
 	contracts "github.com/dracory/neat/contracts/database"
@@ -63,6 +64,52 @@ func TestConfigBuilderBuildMySQLDSN(t *testing.T) {
 	expected := "user:pass@tcp(localhost:3306)/testdb?charset=utf8mb4&parseTime=true"
 	if dsn != expected {
 		t.Errorf("Expected DSN to be %s, got %s", expected, dsn)
+	}
+}
+
+func TestConfigBuilderBuildMySQLDSNTLSModes(t *testing.T) {
+	tests := []struct {
+		name      string
+		sslMode   string
+		wantParam string
+	}{
+		{name: "empty", sslMode: "", wantParam: ""},
+		{name: "disable", sslMode: "disable", wantParam: "tls=false"},
+		{name: "allow", sslMode: "allow", wantParam: "tls=preferred"},
+		{name: "prefer", sslMode: "prefer", wantParam: "tls=preferred"},
+		{name: "require", sslMode: "require", wantParam: "tls=skip-verify"},
+		{name: "verify ca", sslMode: "verify-ca", wantParam: "tls=true"},
+		{name: "verify full", sslMode: "verify-full", wantParam: "tls=true"},
+		{name: "native skip verify", sslMode: "skip-verify", wantParam: "tls=skip-verify"},
+		{name: "custom tls config", sslMode: "tenant-a", wantParam: "tls=tenant-a"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := ConnectionConfig{
+				Driver:   contracts.DriverMysql,
+				Host:     "localhost",
+				Port:     3306,
+				Database: "testdb",
+				Username: "user",
+				Password: "pass",
+				SSLMode:  tt.sslMode,
+			}
+
+			dsn, err := NewConfigBuilder(config).BuildDSN()
+			if err != nil {
+				t.Fatalf("BuildDSN() error = %v", err)
+			}
+			if tt.wantParam == "" {
+				if strings.Contains(dsn, "tls=") {
+					t.Fatalf("DSN %q unexpectedly contains a tls parameter", dsn)
+				}
+				return
+			}
+			if !strings.Contains(dsn, tt.wantParam) {
+				t.Fatalf("DSN %q does not contain %q", dsn, tt.wantParam)
+			}
+		})
 	}
 }
 
