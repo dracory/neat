@@ -527,8 +527,9 @@ result, err := db.Query().Where("id", 1).HardDelete()</code></pre>
     <pre><code>// Eager load relationships (use the exported Go field name)
 db.Query().With("Posts").Get(&amp;users)
 
-// Eager load multiple relationships
-db.Query().With("Posts").With("Comments").Get(&amp;users)
+// Eager load multiple or nested relationships
+db.Query().With("Posts", "Profile").Get(&amp;users)
+db.Query().With("Posts.Comments").Get(&amp;users)
 
 // Exclude relationships
 db.Query().Without("Posts").Get(&amp;users)

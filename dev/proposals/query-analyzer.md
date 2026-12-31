@@ -29,7 +29,7 @@ Add query analysis and optimization recommendations.
 
 - EXPLAIN parsing and index recommendations — no EXPLAIN support exists anywhere in `database/`
 - Query pattern detection
-- Performance metrics aggregation (counts/durations grouped by query shape over the query log)
+- Performance metrics aggregation (counts/durations grouped by query shape over the query log), including the monitoring work moved out of the completed query-optimization proposal
 - The `.Explain()` and `.On("slowQuery", ...)` API shown below is still proposed, not implemented
 
 ## Proposed Features

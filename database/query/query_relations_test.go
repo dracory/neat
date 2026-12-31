@@ -491,10 +491,12 @@ func TestLoadRelationsWithMissingForeignKeyField(t *testing.T) {
 	post := &Post{ID: 1, Title: "Test Post"}
 	v := reflect.ValueOf(post)
 
-	// Should not panic when foreign key field is missing
+	// Missing foreign-key metadata is treated as a true has-one relation. When
+	// the child table does not have the required foreign key either, the
+	// relation error must surface instead of being silently discarded.
 	err = q.loadRelations(v)
-	if err != nil {
-		t.Errorf("loadRelations with missing foreign key field failed: %v", err)
+	if err == nil {
+		t.Error("expected error when neither parent nor child has foreign key metadata")
 	}
 }
 

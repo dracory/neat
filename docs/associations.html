@@ -219,14 +219,17 @@ rows, err := manyToMany.PivotRows()</code></pre>
 db.Query().With("Posts").Where("id", 1).First(&amp;user)
 
 // Multiple relationships
-db.Query().With("Posts").With("Profile").Where("id", 1).First(&amp;user)
+db.Query().With("Posts", "Profile").Where("id", 1).First(&amp;user)
+
+// Nested relationships
+db.Query().With("Posts.Comments").Where("id", 1).First(&amp;user)
 
 // Constrain an eager-loaded relationship
 db.Query().With("Posts", func(q orm.Query) orm.Query {
     return q.Where("published", true)
 }).Where("id", 1).First(&amp;user)</code></pre>
 
-    <p>Relationship names are the exported Go field names (for example, <code>Posts</code>, not <code>posts</code>).</p>
+    <p>Relationship names are the exported Go field names (for example, <code>Posts</code>, not <code>posts</code>). Eager loading batches parent keys with <code>IN</code> queries, applies related-model soft-delete filters, returns relation errors, and keeps constraint boolean expressions grouped inside the required parent filter. Unknown relationship names return an error.</p>
 
     <h2>Lazy Loading</h2>
 

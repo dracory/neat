@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/dracory/neat/contracts/database/orm"
 	"github.com/dracory/neat/support/str"
 )
 
@@ -175,8 +176,15 @@ func (b *Builder) BuildSelect() (string, []any) {
 			if len(cols) > 0 {
 				// Filter out omitted columns
 				var filteredCols []string
+				computedColumns := make(map[string]bool)
+				for _, cq := range b.query.withCountQueries {
+					computedColumns[cq.column] = true
+				}
+				for _, eq := range b.query.withExistsQueries {
+					computedColumns[str.Of(eq.relation).Snake().String()+"_exists"] = true
+				}
 				for _, col := range cols {
-					omitted := false
+					omitted := computedColumns[col]
 					for _, omit := range b.query.omitColumns {
 						if omit == col {
 							omitted = true
@@ -449,17 +457,78 @@ type subqueryResult struct {
 	args []any
 }
 
-// buildCountSubquery builds a COUNT subquery for a relationship.
-func (b *Builder) buildCountSubquery(cq countQuery, placeholderFunc func(int) string, startIndex int) subqueryResult {
-	// Infer the related table name from the relation name
-	relationName := str.Of(cq.relation).Snake().String()
-	relationTable := relationName
-	// Simple pluralization: add 's' if not already ending with 's'
-	if !strings.HasSuffix(relationName, "s") {
-		relationTable = relationName + "s"
+// relationSubqueryTarget resolves the related table and model used by WithCount
+// and WithExists. TableName() is authoritative; otherwise preserve the legacy
+// relation-name fallback for chains that only use Table().
+func (b *Builder) relationSubqueryTarget(relation string) (string, any) {
+	fallbackTable := relationFallbackTableName(relation)
+	if b.query.model == nil {
+		return fallbackTable, nil
 	}
 
-	// Get the parent type name to build the foreign key
+	v := reflect.ValueOf(b.query.model)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return fallbackTable, nil
+		}
+		v = v.Elem()
+	}
+	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
+		elementType := v.Type().Elem()
+		for elementType.Kind() == reflect.Pointer {
+			elementType = elementType.Elem()
+		}
+		if elementType.Kind() != reflect.Struct {
+			return fallbackTable, nil
+		}
+		v = reflect.New(elementType).Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return fallbackTable, nil
+	}
+
+	field, ok := v.Type().FieldByName(relation)
+	if !ok {
+		return fallbackTable, nil
+	}
+	relationType, err := relationTypeFromFieldType(field.Type)
+	if err != nil {
+		return fallbackTable, nil
+	}
+	relatedModel := reflect.New(relationType).Interface()
+	if hasExplicitTableName(relatedModel) {
+		return b.query.newQuery().resolveTableName(relatedModel), relatedModel
+	}
+	return fallbackTable, relatedModel
+}
+
+func (b *Builder) buildRelationSubqueryWhere(relationTable string, relatedModel any, constraint func(orm.Query) orm.Query, startIndex int) (string, []any) {
+	tempQuery := b.query.newQuery()
+	if relatedModel != nil {
+		tempQuery = tempQuery.Model(relatedModel).(*Query)
+	} else {
+		tempQuery.table = relationTable
+	}
+	tempQuery.includeSoftDeleted = b.query.includeSoftDeleted
+	tempQuery.onlySoftDeleted = b.query.onlySoftDeleted
+	tempQuery.excludeSoftDeleted = b.query.excludeSoftDeleted
+
+	if constraint != nil {
+		constrained, ok := constraint(tempQuery).(*Query)
+		if !ok || constrained == nil {
+			return "", nil
+		}
+		tempQuery = constrained
+	}
+	tempQuery = tempQuery.applyScopes()
+	groupRelationWheres(tempQuery)
+	return NewBuilder(tempQuery).buildWheresWithSoftDeleteIndex(startIndex)
+}
+
+// buildCountSubquery builds a COUNT subquery for a relationship.
+func (b *Builder) buildCountSubquery(cq countQuery, placeholderFunc func(int) string, startIndex int) subqueryResult {
+	relationTable, relatedModel := b.relationSubqueryTarget(cq.relation)
+
 	parentTypeName := ""
 	if b.query.model != nil {
 		v := reflect.ValueOf(b.query.model)
@@ -471,61 +540,33 @@ func (b *Builder) buildCountSubquery(cq countQuery, placeholderFunc func(int) st
 		}
 	}
 
-	// Build foreign key column name
-	// If model is not available, use the table name (singularized)
 	foreignKeyColumn := ""
 	if parentTypeName != "" {
 		foreignKeyColumn = str.Of(parentTypeName).Snake().String() + "_id"
 	} else if b.query.table != "" {
-		// Use table name and remove trailing 's' if present
 		tableName := strings.TrimSuffix(b.query.table, "s")
 		foreignKeyColumn = tableName + "_id"
 	}
-
-	// Validate that foreign key column was determined
 	if foreignKeyColumn == "" {
 		return subqueryResult{sql: "", args: nil}
 	}
 
-	// Build the count subquery
-	// SELECT COUNT(*) FROM related_table WHERE foreign_key = main_table.id
 	subquerySQL := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = %s.id",
 		b.quoteIdentifier(relationTable),
 		b.quoteIdentifier(foreignKeyColumn),
 		b.quoteIdentifier(b.query.table))
 
-	// If a constraint is provided, apply it to the subquery
-	if cq.constraint != nil {
-		// Create a temporary query to build the constraint
-		tempQuery := b.query.newQuery()
-		tempQuery.table = relationTable
-		tempQuery.driver = b.query.driver // Set driver for dialect support
-		tempQuery = cq.constraint(tempQuery).(*Query)
-
-		// Build the WHERE clause from the constraint
-		if len(tempQuery.wheres) > 0 {
-			whereParts, whereArgs := b.buildWheresFromSlice(tempQuery.wheres, placeholderFunc, startIndex)
-			if whereParts != "" {
-				subquerySQL += " AND " + whereParts
-				return subqueryResult{sql: subquerySQL, args: whereArgs}
-			}
-		}
+	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, cq.constraint, startIndex)
+	if whereParts != "" {
+		subquerySQL += " AND (" + whereParts + ")"
 	}
-
-	return subqueryResult{sql: subquerySQL, args: []any{}}
+	return subqueryResult{sql: subquerySQL, args: whereArgs}
 }
 
 // buildExistsSubquery builds an EXISTS subquery for a relationship.
 func (b *Builder) buildExistsSubquery(eq existsQuery, placeholderFunc func(int) string, startIndex int) subqueryResult {
-	// Infer the related table name from the relation name
-	relationName := str.Of(eq.relation).Snake().String()
-	relationTable := relationName
-	// Simple pluralization: add 's' if not already ending with 's'
-	if !strings.HasSuffix(relationName, "s") {
-		relationTable = relationName + "s"
-	}
+	relationTable, relatedModel := b.relationSubqueryTarget(eq.relation)
 
-	// Get the parent type name to build the foreign key
 	parentTypeName := ""
 	if b.query.model != nil {
 		v := reflect.ValueOf(b.query.model)
@@ -537,71 +578,25 @@ func (b *Builder) buildExistsSubquery(eq existsQuery, placeholderFunc func(int) 
 		}
 	}
 
-	// Build foreign key column name
-	// If model is not available, use the table name (singularized)
 	foreignKeyColumn := ""
 	if parentTypeName != "" {
 		foreignKeyColumn = str.Of(parentTypeName).Snake().String() + "_id"
 	} else if b.query.table != "" {
-		// Use table name and remove trailing 's' if present
 		tableName := strings.TrimSuffix(b.query.table, "s")
 		foreignKeyColumn = tableName + "_id"
 	}
-
-	// Validate that foreign key column was determined
 	if foreignKeyColumn == "" {
 		return subqueryResult{sql: "", args: nil}
 	}
 
-	// Build the exists subquery
-	// SELECT EXISTS(SELECT 1 FROM related_table WHERE foreign_key = main_table.id)
 	subquerySQL := fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = %s.id",
 		b.quoteIdentifier(relationTable),
 		b.quoteIdentifier(foreignKeyColumn),
 		b.quoteIdentifier(b.query.table))
 
-	// If a constraint is provided, apply it to the subquery
-	if eq.constraint != nil {
-		// Create a temporary query to build the constraint
-		tempQuery := b.query.newQuery()
-		tempQuery.table = relationTable
-		tempQuery.driver = b.query.driver // Set driver for dialect support
-		tempQuery = eq.constraint(tempQuery).(*Query)
-
-		// Build the WHERE clause from the constraint
-		if len(tempQuery.wheres) > 0 {
-			whereParts, whereArgs := b.buildWheresFromSlice(tempQuery.wheres, placeholderFunc, startIndex)
-			if whereParts != "" {
-				subquerySQL += " AND " + whereParts
-				return subqueryResult{sql: subquerySQL + ")", args: whereArgs}
-			}
-		}
+	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, eq.constraint, startIndex)
+	if whereParts != "" {
+		subquerySQL += " AND (" + whereParts + ")"
 	}
-
-	return subqueryResult{sql: subquerySQL + ")", args: []any{}}
-}
-
-// buildWheresFromSlice builds WHERE clauses from a whereClause slice with custom placeholder index.
-func (b *Builder) buildWheresFromSlice(wheres []whereClause, placeholderFunc func(int) string, startIndex int) (string, []any) {
-	if len(wheres) == 0 {
-		return "", nil
-	}
-
-	var parts []string
-	args := []any{}
-	placeholderIndex := startIndex
-
-	for i, w := range wheres {
-		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(w.query, placeholderFunc, placeholderIndex, scanDialect(b.query), len(w.args))
-		placeholderIndex = nextPlaceholderIndex
-
-		if i == 0 {
-			parts = append(parts, replacedQuery)
-		} else {
-			parts = append(parts, fmt.Sprintf("%s %s", w._type, replacedQuery))
-		}
-		args = append(args, w.args...)
-	}
-
-	return strings.Join(parts, " "), args
+	return subqueryResult{sql: subquerySQL + ")", args: whereArgs}
 }

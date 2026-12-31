@@ -1,0 +1,920 @@
+package query
+
+import (
+	"database/sql/driver"
+	"fmt"
+	"math"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/dracory/neat/contracts/database/orm"
+	"github.com/dracory/neat/database/association"
+	"github.com/dracory/neat/support/str"
+)
+
+type relationNode struct {
+	name       string
+	path       string
+	children   map[string]*relationNode
+	childOrder []*relationNode
+}
+
+func buildRelationTree(relations []string) ([]*relationNode, error) {
+	roots := make([]*relationNode, 0, len(relations))
+	byName := make(map[string]*relationNode)
+
+	for _, relation := range relations {
+		if strings.TrimSpace(relation) == "" {
+			return nil, fmt.Errorf("relation name cannot be empty")
+		}
+		parts := strings.Split(relation, ".")
+		for _, part := range parts {
+			if strings.TrimSpace(part) == "" {
+				return nil, fmt.Errorf("invalid relation path %q", relation)
+			}
+		}
+
+		root, ok := byName[parts[0]]
+		if !ok {
+			root = &relationNode{name: parts[0], path: parts[0], children: make(map[string]*relationNode)}
+			byName[parts[0]] = root
+			roots = append(roots, root)
+		}
+
+		current := root
+		path := parts[0]
+		for _, part := range parts[1:] {
+			path += "." + part
+			child, ok := current.children[part]
+			if !ok {
+				child = &relationNode{name: part, path: path, children: make(map[string]*relationNode)}
+				current.children[part] = child
+				current.childOrder = append(current.childOrder, child)
+			}
+			current = child
+		}
+	}
+
+	return roots, nil
+}
+
+func relationRootType(v reflect.Value) reflect.Type {
+	if !v.IsValid() {
+		return nil
+	}
+	t := v.Type()
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	return t
+}
+
+func collectRelationParents(v reflect.Value) []reflect.Value {
+	if !v.IsValid() {
+		return nil
+	}
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+
+	switch v.Kind() {
+	case reflect.Struct:
+		return []reflect.Value{v}
+	case reflect.Slice, reflect.Array:
+		parents := make([]reflect.Value, 0, v.Len())
+		for i := 0; i < v.Len(); i++ {
+			elem := v.Index(i)
+			for elem.Kind() == reflect.Interface {
+				if elem.IsNil() {
+					break
+				}
+				elem = elem.Elem()
+			}
+			for elem.Kind() == reflect.Pointer {
+				if elem.IsNil() {
+					break
+				}
+				elem = elem.Elem()
+			}
+			if elem.IsValid() && elem.Kind() == reflect.Struct {
+				parents = append(parents, elem)
+			}
+		}
+		return parents
+	default:
+		return nil
+	}
+}
+
+func relationTypeFromFieldType(fieldType reflect.Type) (reflect.Type, error) {
+	switch fieldType.Kind() {
+	case reflect.Pointer:
+		relationType := fieldType.Elem()
+		if relationType.Kind() == reflect.Struct {
+			return relationType, nil
+		}
+	case reflect.Slice:
+		relationType := fieldType.Elem()
+		if relationType.Kind() == reflect.Pointer {
+			relationType = relationType.Elem()
+		}
+		if relationType.Kind() == reflect.Struct {
+			return relationType, nil
+		}
+	}
+	return nil, fmt.Errorf("relation field type %s is not a pointer or slice of structs", fieldType)
+}
+
+func validateRelationNodes(modelType reflect.Type, nodes []*relationNode) error {
+	if modelType == nil {
+		return fmt.Errorf("cannot validate relations on a non-struct destination")
+	}
+	for _, node := range nodes {
+		field, ok := modelType.FieldByName(node.name)
+		if !ok {
+			return fmt.Errorf("relation %s not found on %s", node.path, modelType.Name())
+		}
+		if !field.IsExported() {
+			return fmt.Errorf("relation %s on %s is not exported", node.path, modelType.Name())
+		}
+		relationType, err := relationTypeFromFieldType(field.Type)
+		if err != nil {
+			return fmt.Errorf("relation %s on %s is unsupported: %w", node.path, modelType.Name(), err)
+		}
+		if len(node.childOrder) > 0 {
+			if err := validateRelationNodes(relationType, node.childOrder); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (q *Query) relationConstraint(node *relationNode) func(orm.Query) orm.Query {
+	if q.relationConstraints == nil {
+		return nil
+	}
+	if constraint, ok := q.relationConstraints[node.path]; ok {
+		return constraint
+	}
+	return nil
+}
+
+func hasExplicitTableName(model any) bool {
+	_, ok := model.(interface{ TableName() string })
+	return ok
+}
+
+func relationFallbackTableName(relation string) string {
+	tableName := str.Of(relation).Snake().String()
+	if !strings.HasSuffix(tableName, "s") {
+		tableName += "s"
+	}
+	return tableName
+}
+
+func (q *Query) buildRelationBaseQuery(relationType reflect.Type, node *relationNode, fallbackTableName ...string) (*Query, error) {
+	relatedModel := reflect.New(relationType).Interface()
+	relatedQuery := q.newQuery().Model(relatedModel).(*Query)
+	if len(fallbackTableName) > 0 && fallbackTableName[0] != "" && !hasExplicitTableName(relatedModel) {
+		relatedQuery.table = fallbackTableName[0]
+	}
+	relatedQuery.includeSoftDeleted = q.includeSoftDeleted
+	relatedQuery.onlySoftDeleted = q.onlySoftDeleted
+	relatedQuery.excludeSoftDeleted = q.excludeSoftDeleted
+	relatedQuery = relatedQuery.Select("*").(*Query)
+
+	if constraint := q.relationConstraint(node); constraint != nil {
+		constrained, ok := constraint(relatedQuery).(*Query)
+		if !ok || constrained == nil {
+			return nil, fmt.Errorf("constraint for relation %s did not return a query", node.path)
+		}
+		relatedQuery = constrained
+	}
+	relatedQuery = relatedQuery.applyScopes()
+	if relatedQuery.buildError != nil {
+		return nil, relatedQuery.buildError
+	}
+	return relatedQuery, nil
+}
+
+func groupRelationWheres(relatedQuery *Query) {
+	if len(relatedQuery.wheres) == 0 {
+		return
+	}
+	relatedQuery.wheres[0]._type = "and"
+	relatedQuery.wheres[0].query = "( " + relatedQuery.wheres[0].query
+	relatedQuery.wheres[len(relatedQuery.wheres)-1].query += ")"
+}
+
+func prependRelationMembership(relatedQuery *Query, column string, values []any) {
+	groupRelationWheres(relatedQuery)
+	membership := manyToManyMembershipClauses(relatedQuery, column, values)
+	relatedQuery.wheres = append(membership, relatedQuery.wheres...)
+}
+
+func relationInBatchSize(q *Query) int {
+	if q.driver == nil {
+		return 500
+	}
+	switch q.driver.Dialect() {
+	case "sqlite", "turso", "array", "oracle":
+		return 500
+	case "sqlserver":
+		return 2000
+	default:
+		return 1000
+	}
+}
+
+func chunkRelationValues(values []any, size int) [][]any {
+	if size <= 0 {
+		size = 500
+	}
+	chunks := make([][]any, 0, (len(values)+size-1)/size)
+	for start := 0; start < len(values); start += size {
+		end := start + size
+		if end > len(values) {
+			end = len(values)
+		}
+		chunks = append(chunks, values[start:end])
+	}
+	return chunks
+}
+
+func normalizeRelationKey(value any) any {
+	if value == nil {
+		return nil
+	}
+	if valuer, ok := value.(driver.Valuer); ok {
+		if valuerValue, err := valuer.Value(); err == nil {
+			value = valuerValue
+		}
+	}
+	if value == nil {
+		return nil
+	}
+	v := reflect.ValueOf(value)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	value = v.Interface()
+	if bytes, ok := value.([]byte); ok {
+		return string(bytes)
+	}
+	return value
+}
+
+func relationKeyIdentity(value any) string {
+	value = normalizeRelationKey(value)
+	if value == nil {
+		return "<nil>"
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.String:
+		return "s:" + v.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return fmt.Sprintf("n:%d", v.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return fmt.Sprintf("n:%d", v.Uint())
+	case reflect.Float32, reflect.Float64:
+		floatValue := v.Float()
+		if math.Trunc(floatValue) == floatValue {
+			return fmt.Sprintf("n:%d", int64(floatValue))
+		}
+		return fmt.Sprintf("f:%v", floatValue)
+	case reflect.Bool:
+		return fmt.Sprintf("b:%t", v.Bool())
+	}
+	return fmt.Sprintf("%T:%v", value, value)
+}
+
+func isZeroRelationKey(value any) bool {
+	value = normalizeRelationKey(value)
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	return !v.IsValid() || v.IsZero()
+}
+
+type relationKeySet struct {
+	values     []any
+	parentKeys []string
+}
+
+func collectRelationKeys(parents []reflect.Value, key string, dialect string) (relationKeySet, error) {
+	result := relationKeySet{parentKeys: make([]string, len(parents))}
+	seen := make(map[string]bool)
+	for i, parent := range parents {
+		value, err := relationKeyValue(parent, key, dialect)
+		if err != nil {
+			return result, err
+		}
+		identity := relationKeyIdentity(value)
+		if isZeroRelationKey(value) {
+			continue
+		}
+		result.parentKeys[i] = identity
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
+		result.values = append(result.values, value)
+	}
+	return result, nil
+}
+
+func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, relationType reflect.Type, relation, kind string) ([]reflect.Value, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("database connection is nil")
+	}
+	if relatedQuery.buildError != nil {
+		return nil, relatedQuery.buildError
+	}
+
+	builder := NewBuilder(relatedQuery)
+	querySQL, args := builder.BuildSelect()
+	ctx, cancel := q.timeoutContext()
+	defer cancel()
+	start := time.Now()
+	rows, err := conn.QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return nil, q.failQuery(querySQL, args, start, fmt.Errorf("failed to query %s relation %s: %w", kind, relation, err))
+	}
+	q.logQuery(querySQL, args, start)
+	defer func() { _ = rows.Close() }()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for %s relation %s: %w", kind, relation, err))
+	}
+
+	result := make([]reflect.Value, 0)
+	for rows.Next() {
+		dest := reflect.New(relationType)
+		destValue := dest.Elem()
+		values := structScanDests(destValue, columns)
+		if err := rows.Scan(values...); err != nil {
+			return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for %s relation %s: %w", kind, relation, err))
+		}
+		copyScanResults(destValue, columns, values)
+		result = append(result, destValue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating %s relation %s rows: %w", kind, relation, err))
+	}
+	return result, nil
+}
+
+func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (*Query, error), conn rowsQuerier, relationType reflect.Type, node *relationNode, keyColumn string, values []any, kind string) ([]reflect.Value, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	chunks := chunkRelationValues(values, relationInBatchSize(q))
+	rows := make([]reflect.Value, 0)
+	for i, chunk := range chunks {
+		relatedQuery := baseQuery
+		if i > 0 || relatedQuery == nil {
+			var err error
+			relatedQuery, err = buildQuery()
+			if err != nil {
+				return nil, err
+			}
+		}
+		prependRelationMembership(relatedQuery, keyColumn, chunk)
+		chunkRows, err := q.executeRelationSelect(conn, relatedQuery, relationType, node.path, kind)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, chunkRows...)
+	}
+	return rows, nil
+}
+
+func relationFieldForParents(parents []reflect.Value, node *relationNode) (reflect.Value, error) {
+	if len(parents) == 0 {
+		return reflect.Value{}, fmt.Errorf("no parent records for relation %s", node.path)
+	}
+	field := parents[0].FieldByName(node.name)
+	if !field.IsValid() {
+		return reflect.Value{}, fmt.Errorf("relation %s not found on %s", node.path, parents[0].Type().Name())
+	}
+	return field, nil
+}
+
+func initializeEmptyRelationFields(parents []reflect.Value, node *relationNode) error {
+	for _, parent := range parents {
+		field := parent.FieldByName(node.name)
+		if !field.IsValid() {
+			return fmt.Errorf("relation %s not found on %s", node.path, parent.Type().Name())
+		}
+		if !field.CanSet() {
+			return fmt.Errorf("relation %s on %s cannot be set; destination must be addressable", node.path, parent.Type().Name())
+		}
+		if field.Kind() == reflect.Slice {
+			field.Set(reflect.MakeSlice(field.Type(), 0, 0))
+		} else if field.Kind() == reflect.Pointer {
+			field.Set(reflect.Zero(field.Type()))
+		}
+	}
+	return nil
+}
+
+func appendRelationRow(slice reflect.Value, row reflect.Value) reflect.Value {
+	elemType := slice.Type().Elem()
+	if elemType.Kind() == reflect.Pointer {
+		ptr := reflect.New(row.Type())
+		ptr.Elem().Set(row)
+		return reflect.Append(slice, ptr)
+	}
+	return reflect.Append(slice, row)
+}
+
+func copyRelationRowPointer(row reflect.Value) reflect.Value {
+	ptr := reflect.New(row.Type())
+	ptr.Elem().Set(row)
+	return ptr
+}
+
+func (q *Query) loadHasManyBatchInternal(parents []reflect.Value, node *relationNode, conn rowsQuerier, allowPerParentFallback bool) error {
+	field, err := relationFieldForParents(parents, node)
+	if err != nil {
+		return err
+	}
+	relationType, err := relationTypeFromFieldType(field.Type())
+	if err != nil {
+		return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+	}
+	if err := initializeEmptyRelationFields(parents, node); err != nil {
+		return err
+	}
+
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	parentKeys, err := collectRelationKeys(parents, "id", dialect)
+	if err != nil {
+		return fmt.Errorf("failed to get local key for has-many relation %s: %w", node.path, err)
+	}
+	if len(parentKeys.values) == 0 {
+		return nil
+	}
+
+	baseQuery, err := q.buildRelationBaseQuery(relationType, node)
+	if err != nil {
+		return err
+	}
+	limited := baseQuery.limit != nil || baseQuery.offset != nil
+	if limited && allowPerParentFallback && len(parents) > 1 {
+		for _, parent := range parents {
+			if err := q.loadHasManyBatchInternal([]reflect.Value{parent}, node, conn, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	parentTypeName := q.getParentTypeName(parents[0])
+	if parentTypeName == "" {
+		return fmt.Errorf("could not determine parent type name for relation %s", node.path)
+	}
+	foreignKeyColumn := buildForeignKeyColumn(parentTypeName)
+	buildQuery := func() (*Query, error) { return q.buildRelationBaseQuery(relationType, node) }
+	rows, err := q.queryRelationRowsInBatches(baseQuery, buildQuery, conn, relationType, node, foreignKeyColumn, parentKeys.values, "has-many")
+	if err != nil {
+		return err
+	}
+
+	rowsByParent := make(map[string][]reflect.Value)
+	for _, row := range rows {
+		foreignKeyValue, err := relationKeyValue(row, foreignKeyColumn, dialect)
+		if err != nil {
+			return fmt.Errorf("failed to read foreign key for has-many relation %s: %w", node.path, err)
+		}
+		identity := relationKeyIdentity(foreignKeyValue)
+		rowsByParent[identity] = append(rowsByParent[identity], row)
+	}
+
+	for i, parent := range parents {
+		parentField := parent.FieldByName(node.name)
+		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
+		for _, row := range rowsByParent[parentKeys.parentKeys[i]] {
+			slice = appendRelationRow(slice, row)
+		}
+		parentField.Set(slice)
+	}
+	return nil
+}
+
+func relationForeignKeyCandidate(parent reflect.Value, relation string, dialect string) (string, bool) {
+	snake := str.Of(relation).Snake().String()
+	for _, candidate := range []string{snake + "_id", relation + "ID", snake + "id"} {
+		field, _ := association.GetFieldByTagOrNameForDialect(parent, candidate, dialect)
+		if field.IsValid() {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func (q *Query) loadBelongsToBatchInternal(parents []reflect.Value, node *relationNode, foreignKey string, conn rowsQuerier, allowPerParentFallback bool) error {
+	field, err := relationFieldForParents(parents, node)
+	if err != nil {
+		return err
+	}
+	relationType, err := relationTypeFromFieldType(field.Type())
+	if err != nil {
+		return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+	}
+	if err := initializeEmptyRelationFields(parents, node); err != nil {
+		return err
+	}
+
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	foreignKeys, err := collectRelationKeys(parents, foreignKey, dialect)
+	if err != nil {
+		return fmt.Errorf("failed to get foreign key for relation %s: %w", node.path, err)
+	}
+	if len(foreignKeys.values) == 0 {
+		return nil
+	}
+
+	baseQuery, err := q.buildRelationBaseQuery(relationType, node, relationFallbackTableName(node.name))
+	if err != nil {
+		return err
+	}
+	limited := baseQuery.limit != nil || baseQuery.offset != nil
+	if limited && allowPerParentFallback && len(parents) > 1 {
+		for _, parent := range parents {
+			if err := q.loadBelongsToBatchInternal([]reflect.Value{parent}, node, foreignKey, conn, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	buildQuery := func() (*Query, error) {
+		return q.buildRelationBaseQuery(relationType, node, relationFallbackTableName(node.name))
+	}
+	rows, err := q.queryRelationRowsInBatches(baseQuery, buildQuery, conn, relationType, node, "id", foreignKeys.values, "belongs-to")
+	if err != nil {
+		return err
+	}
+
+	rowsByID := make(map[string]reflect.Value)
+	for _, row := range rows {
+		idValue, err := relationKeyValue(row, "id", dialect)
+		if err != nil {
+			return fmt.Errorf("failed to read related key for relation %s: %w", node.path, err)
+		}
+		rowsByID[relationKeyIdentity(idValue)] = row
+	}
+
+	for i, parent := range parents {
+		row, ok := rowsByID[foreignKeys.parentKeys[i]]
+		if !ok {
+			continue
+		}
+		parent.FieldByName(node.name).Set(copyRelationRowPointer(row))
+	}
+	return nil
+}
+
+func (q *Query) loadHasOneBatchInternal(parents []reflect.Value, node *relationNode, conn rowsQuerier, allowPerParentFallback bool) error {
+	field, err := relationFieldForParents(parents, node)
+	if err != nil {
+		return err
+	}
+	relationType, err := relationTypeFromFieldType(field.Type())
+	if err != nil {
+		return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+	}
+	if err := initializeEmptyRelationFields(parents, node); err != nil {
+		return err
+	}
+
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	parentKeys, err := collectRelationKeys(parents, "id", dialect)
+	if err != nil {
+		return fmt.Errorf("failed to get local key for has-one relation %s: %w", node.path, err)
+	}
+	if len(parentKeys.values) == 0 {
+		return nil
+	}
+
+	baseQuery, err := q.buildRelationBaseQuery(relationType, node, relationFallbackTableName(node.name))
+	if err != nil {
+		return err
+	}
+	limited := baseQuery.limit != nil || baseQuery.offset != nil
+	if limited && allowPerParentFallback && len(parents) > 1 {
+		for _, parent := range parents {
+			if err := q.loadHasOneBatchInternal([]reflect.Value{parent}, node, conn, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	parentTypeName := q.getParentTypeName(parents[0])
+	if parentTypeName == "" {
+		return fmt.Errorf("could not determine parent type name for relation %s", node.path)
+	}
+	foreignKeyColumn := buildForeignKeyColumn(parentTypeName)
+	buildQuery := func() (*Query, error) {
+		return q.buildRelationBaseQuery(relationType, node, relationFallbackTableName(node.name))
+	}
+	rows, err := q.queryRelationRowsInBatches(baseQuery, buildQuery, conn, relationType, node, foreignKeyColumn, parentKeys.values, "has-one")
+	if err != nil {
+		return err
+	}
+
+	rowsByParent := make(map[string]reflect.Value)
+	for _, row := range rows {
+		foreignKeyValue, err := relationKeyValue(row, foreignKeyColumn, dialect)
+		if err != nil {
+			return fmt.Errorf("failed to read foreign key for has-one relation %s: %w", node.path, err)
+		}
+		identity := relationKeyIdentity(foreignKeyValue)
+		if _, exists := rowsByParent[identity]; !exists {
+			rowsByParent[identity] = row
+		}
+	}
+
+	for i, parent := range parents {
+		row, ok := rowsByParent[parentKeys.parentKeys[i]]
+		if !ok {
+			continue
+		}
+		parent.FieldByName(node.name).Set(copyRelationRowPointer(row))
+	}
+	return nil
+}
+
+func (q *Query) loadPointerRelationBatch(parents []reflect.Value, node *relationNode, conn rowsQuerier) error {
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	if foreignKey, ok := relationForeignKeyCandidate(parents[0], node.name, dialect); ok {
+		return q.loadBelongsToBatchInternal(parents, node, foreignKey, conn, true)
+	}
+	return q.loadHasOneBatchInternal(parents, node, conn, true)
+}
+
+func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToManyConfig, parentIDs []any, relation string) (map[string]map[string]bool, []any, error) {
+	membership := make(map[string]map[string]bool)
+	relatedIDs := make([]any, 0)
+	relatedSeen := make(map[string]bool)
+	if len(parentIDs) == 0 {
+		return membership, relatedIDs, nil
+	}
+
+	placeholder := func(n int) string { return "?" }
+	if q.driver != nil {
+		placeholder = q.driver.Placeholder
+	}
+	for _, chunk := range chunkRelationValues(parentIDs, relationInBatchSize(q)) {
+		placeholders := make([]string, len(chunk))
+		for i := range chunk {
+			placeholders[i] = placeholder(i + 1)
+		}
+		pivotSQL := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s IN (%s)",
+			cfg.ForeignPivotKey, cfg.RelatedPivotKey, cfg.PivotTable, cfg.ForeignPivotKey, strings.Join(placeholders, ", "))
+		ctx, cancel := q.timeoutContext()
+		start := time.Now()
+		rows, err := conn.QueryContext(ctx, pivotSQL, chunk...)
+		if err != nil {
+			cancel()
+			return nil, nil, q.failQuery(pivotSQL, chunk, start, fmt.Errorf("failed to query pivot table for many-to-many relation %s: %w", relation, err))
+		}
+		q.logQuery(pivotSQL, chunk, start)
+
+		for rows.Next() {
+			var parentID any
+			var relatedID any
+			if err := rows.Scan(&parentID, &relatedID); err != nil {
+				_ = rows.Close()
+				cancel()
+				return nil, nil, q.failQueryAfterLog(pivotSQL, chunk, start, fmt.Errorf("failed to scan pivot keys for many-to-many relation %s: %w", relation, err))
+			}
+			parentIdentity := relationKeyIdentity(parentID)
+			relatedIdentity := relationKeyIdentity(relatedID)
+			if membership[parentIdentity] == nil {
+				membership[parentIdentity] = make(map[string]bool)
+			}
+			membership[parentIdentity][relatedIdentity] = true
+			if !relatedSeen[relatedIdentity] {
+				relatedSeen[relatedIdentity] = true
+				relatedIDs = append(relatedIDs, normalizeRelationKey(relatedID))
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			cancel()
+			return nil, nil, q.failQueryAfterLog(pivotSQL, chunk, start, fmt.Errorf("error iterating pivot rows for many-to-many relation %s: %w", relation, err))
+		}
+		_ = rows.Close()
+		cancel()
+	}
+	return membership, relatedIDs, nil
+}
+
+func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relationNode, cfg association.ManyToManyConfig, conn rowsQuerier, allowPerParentFallback bool) error {
+	if err := validManyToManyIdentifiers(cfg); err != nil {
+		return err
+	}
+	if conn == nil {
+		return fmt.Errorf("database connection is nil")
+	}
+	field, err := relationFieldForParents(parents, node)
+	if err != nil {
+		return err
+	}
+	relationType, err := relationTypeFromFieldType(field.Type())
+	if err != nil {
+		return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+	}
+	if err := initializeEmptyRelationFields(parents, node); err != nil {
+		return err
+	}
+
+	dialect := ""
+	if q.driver != nil {
+		dialect = q.driver.Dialect()
+	}
+	parentKeys, err := collectRelationKeys(parents, cfg.LocalKey, dialect)
+	if err != nil {
+		return fmt.Errorf("failed to get local key for many-to-many relation %s: %w", node.path, err)
+	}
+	if len(parentKeys.values) == 0 {
+		return nil
+	}
+
+	baseQuery, err := q.buildRelationBaseQuery(relationType, node)
+	if err != nil {
+		return err
+	}
+	limited := baseQuery.limit != nil || baseQuery.offset != nil
+	if limited && allowPerParentFallback && len(parents) > 1 {
+		for _, parent := range parents {
+			if err := q.loadManyToManyBatchInternal([]reflect.Value{parent}, node, cfg, conn, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	membership, relatedIDs, err := q.manyToManyPivotRows(conn, cfg, parentKeys.values, node.path)
+	if err != nil {
+		return err
+	}
+	if len(relatedIDs) == 0 {
+		return nil
+	}
+
+	buildQuery := func() (*Query, error) { return q.buildRelationBaseQuery(relationType, node) }
+	rows, err := q.queryRelationRowsInBatches(baseQuery, buildQuery, conn, relationType, node, cfg.RelatedKey, relatedIDs, "many-to-many")
+	if err != nil {
+		return err
+	}
+
+	type orderedRow struct {
+		key   string
+		value reflect.Value
+	}
+	orderedRows := make([]orderedRow, 0, len(rows))
+	for _, row := range rows {
+		relatedKeyValue, err := relationKeyValue(row, cfg.RelatedKey, dialect)
+		if err != nil {
+			return fmt.Errorf("failed to read related key for many-to-many relation %s: %w", node.path, err)
+		}
+		orderedRows = append(orderedRows, orderedRow{key: relationKeyIdentity(relatedKeyValue), value: row})
+	}
+
+	for i, parent := range parents {
+		parentField := parent.FieldByName(node.name)
+		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
+		parentMembership := membership[parentKeys.parentKeys[i]]
+		for _, row := range orderedRows {
+			if parentMembership[row.key] {
+				slice = appendRelationRow(slice, row.value)
+			}
+		}
+		parentField.Set(slice)
+	}
+	return nil
+}
+
+func collectRelationChildren(parents []reflect.Value, node *relationNode) []reflect.Value {
+	children := make([]reflect.Value, 0)
+	for _, parent := range parents {
+		field := parent.FieldByName(node.name)
+		if !field.IsValid() {
+			continue
+		}
+		switch field.Kind() {
+		case reflect.Pointer:
+			if !field.IsNil() && field.Elem().Kind() == reflect.Struct {
+				children = append(children, field.Elem())
+			}
+		case reflect.Slice:
+			for i := 0; i < field.Len(); i++ {
+				elem := field.Index(i)
+				for elem.Kind() == reflect.Pointer {
+					if elem.IsNil() {
+						break
+					}
+					elem = elem.Elem()
+				}
+				if elem.IsValid() && elem.Kind() == reflect.Struct {
+					children = append(children, elem)
+				}
+			}
+		}
+	}
+	return children
+}
+
+func (q *Query) loadRelationNodes(parents []reflect.Value, nodes []*relationNode, conn rowsQuerier) error {
+	for _, node := range nodes {
+		field, err := relationFieldForParents(parents, node)
+		if err != nil {
+			return err
+		}
+
+		switch field.Kind() {
+		case reflect.Slice:
+			relationType, err := relationTypeFromFieldType(field.Type())
+			if err != nil {
+				return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+			}
+			if cfg, ok := q.manyToManyConfigForRelation(parents[0], node.name, relationType); ok {
+				if err := q.loadManyToManyBatchInternal(parents, node, cfg, conn, true); err != nil {
+					return err
+				}
+			} else if err := q.loadHasManyBatchInternal(parents, node, conn, true); err != nil {
+				return err
+			}
+		case reflect.Pointer:
+			if err := q.loadPointerRelationBatch(parents, node, conn); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("relation %s on %s must be a pointer or slice relation", node.path, parents[0].Type().Name())
+		}
+
+		if len(node.childOrder) > 0 {
+			children := collectRelationChildren(parents, node)
+			if len(children) > 0 {
+				if err := q.loadRelationNodes(children, node.childOrder, conn); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (q *Query) loadRelationTreeWithConn(v reflect.Value, conn rowsQuerier) error {
+	if len(q.withRelations) == 0 {
+		return nil
+	}
+	nodes, err := buildRelationTree(q.withRelations)
+	if err != nil {
+		return err
+	}
+	rootType := relationRootType(v)
+	if err := validateRelationNodes(rootType, nodes); err != nil {
+		return err
+	}
+	parents := collectRelationParents(v)
+	if len(parents) == 0 {
+		return nil
+	}
+	return q.loadRelationNodes(parents, nodes, conn)
+}
