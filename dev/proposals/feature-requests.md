@@ -32,7 +32,7 @@ Updated December 30, 2026 to reflect the completion of many-to-many relationship
 | 12 | [Snapshot Testing](completed/snapshot-testing.md) | Completed | — | — | — | — |
 | 15 | [Database-Specific Features](database-specific-features.md) | Partially Done | Medium | High | High | Medium |
 | 16 | [Event System](completed/event-system.md) | Completed | — | — | — | — |
-| 17 | [Validation](validation.md) | Not Started | Medium | High | Medium | High |
+| 17 | [Validation](completed/validation.md) | Completed | — | — | — | — |
 | 20 | [Query Analyzer](query-analyzer.md) | Partially Done | Medium | High | Medium | High |
 | — | [Driver-Specific JSON Grammar](driver-specific-json-query-support.md) | Proposal | Medium | Medium | High | Medium |
 
@@ -56,7 +56,6 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 ### Phase 1 (Core Features - Medium Effort, High Impact)
 - ~~ManyToMany Relationships~~ — completed (moved to `completed/`)
 - [Query Optimization](query-optimization.md) (remaining: N+1 batching — eager loading currently fires one query per parent record; join optimization; surfaced relation errors)
-- [Validation](validation.md)
 - [Query Analyzer](query-analyzer.md) (remaining: EXPLAIN parsing, metrics aggregation over the existing query log)
 
 ### Phase 2 (Enhanced Experience - Medium/High Effort)
@@ -69,6 +68,7 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Recently Completed (Since Last Review)
 
+- **Validation** — struct-tag model validation, validation groups, custom rules, localized message templates, nested validation, and `db.Query().Model(&model).Validate()` (see `dev/proposals/completed/validation.md`)
 - **Snapshot testing** — deterministic golden-file assertions for query SQL/results and migration schema metadata, with an explicit `UPDATE_SNAPSHOTS` refresh mechanism and CI-safe read-only defaults (see `dev/proposals/completed/snapshot-testing.md`)
 - **Query caching** — TTL-backed query result caching, pluggable backends, table-aware automatic invalidation, transactional invalidation, and tag-based bulk invalidation (see `dev/proposals/completed/query-caching.md`)
 - **Property-based testing** — query-builder gopter properties, SQL-injection fuzz coverage, dialect-aware placeholder lexing, and numbered placeholder/callback binding fixes (see `dev/proposals/completed/property-based-testing.md`)
@@ -85,9 +85,8 @@ Updated August 25, 2026. Completed and rejected items are excluded.
 
 ## Open Questions
 
-1. What validation library should we use or build our own? — **Still open.**
-2. Should we support multiple cache backends out of the box? — **Still open.**
-3. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
+1. Should we support multiple cache backends out of the box? — **Still open.**
+2. Should driver-specific JSON grammar be a separate package or integrated into the query builder? — **Still open.**
 
 ---
 
