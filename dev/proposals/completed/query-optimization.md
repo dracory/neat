@@ -37,7 +37,7 @@ Add automatic query optimization features centered on correct, batched eager loa
 
 ## Constraint Semantics
 
-`Limit` and `Offset` inside a relation constraint retain their previous per-parent meaning. Because one batched `IN` query cannot express an independent row limit for every parent portably, relations using those clauses intentionally fall back to one relation query per parent. Relations without `Limit`/`Offset` use the batched path.
+`Limit` and `Offset` inside a relation constraint retain their previous per-parent meaning. Because one batched `IN` query cannot express an independent row limit for every parent portably, relations using those clauses intentionally fall back to one relation query per parent. Relations without `Limit`/`Offset` use the batched path. Many-to-many relations with ordering constraints also use a per-parent membership subquery when necessary so ordering is not split across key batches.
 
 ## Out of Scope
 

@@ -1407,3 +1407,10 @@ func TestWithCountAndExistsTogether(t *testing.T) {
 		t.Errorf("Expected no args, got %d", len(args))
 	}
 }
+
+func TestNormalizeRelationKeyHandlesNilNullablePointer(t *testing.T) {
+	var key *sql.NullInt64
+	if got := normalizeRelationKey(key); got != nil {
+		t.Fatalf("expected nil nullable pointer key to normalize to nil, got %#v", got)
+	}
+}

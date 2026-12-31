@@ -457,6 +457,69 @@ type subqueryResult struct {
 	args []any
 }
 
+func (b *Builder) outerTableQualifier() string {
+	qualifier := baseTableQualifier(b.query.table)
+	if qualifier == "" {
+		qualifier = b.query.table
+	}
+	return b.quoteIdentifier(qualifier)
+}
+
+func normalizeRelationTableName(table string) string {
+	table = strings.TrimSpace(table)
+	if table == "" {
+		return ""
+	}
+	// Compare the base table rather than any alias or schema qualification.
+	if fields := strings.Fields(table); len(fields) > 0 {
+		table = fields[0]
+	}
+	if index := strings.LastIndex(table, "."); index >= 0 {
+		table = table[index+1:]
+	}
+	table = strings.Trim(table, "`\"[]")
+	return strings.ToLower(table)
+}
+
+func relationTablesShadow(relationTable, parentTable string) bool {
+	relationTable = normalizeRelationTableName(relationTable)
+	parentTable = normalizeRelationTableName(parentTable)
+	return relationTable != "" && relationTable == parentTable
+}
+
+func replaceAllCaseInsensitive(text, old, replacement string) string {
+	if old == "" {
+		return text
+	}
+	lowerText := strings.ToLower(text)
+	lowerOld := strings.ToLower(old)
+	var result strings.Builder
+	position := 0
+	for {
+		index := strings.Index(lowerText[position:], lowerOld)
+		if index < 0 {
+			break
+		}
+		index += position
+		result.WriteString(text[position:index])
+		result.WriteString(replacement)
+		position = index + len(old)
+	}
+	result.WriteString(text[position:])
+	return result.String()
+}
+
+func replaceRelationTableQualifier(whereSQL, relationTable, alias string) string {
+	if relationTable == "" || alias == "" {
+		return whereSQL
+	}
+	quoted := []struct{ open, close string }{{"`", "`"}, {"\"", "\""}, {"[", "]"}}
+	for _, quote := range quoted {
+		whereSQL = replaceAllCaseInsensitive(whereSQL, quote.open+relationTable+quote.close+".", quote.open+alias+quote.close+".")
+	}
+	return replaceAllCaseInsensitive(whereSQL, relationTable+".", alias+".")
+}
+
 // relationSubqueryTarget resolves the related table and model used by WithCount
 // and WithExists. TableName() is authoritative; otherwise preserve the legacy
 // relation-name fallback for chains that only use Table().
@@ -502,7 +565,7 @@ func (b *Builder) relationSubqueryTarget(relation string) (string, any) {
 	return fallbackTable, relatedModel
 }
 
-func (b *Builder) buildRelationSubqueryWhere(relationTable string, relatedModel any, constraint func(orm.Query) orm.Query, startIndex int) (string, []any) {
+func (b *Builder) buildRelationSubqueryWhere(relationTable string, relatedModel any, constraint func(orm.Query) orm.Query, startIndex int, innerAlias string) (string, []any) {
 	tempQuery := b.query.newQuery()
 	if relatedModel != nil {
 		tempQuery = tempQuery.Model(relatedModel).(*Query)
@@ -522,7 +585,11 @@ func (b *Builder) buildRelationSubqueryWhere(relationTable string, relatedModel 
 	}
 	tempQuery = tempQuery.applyScopes()
 	groupRelationWheres(tempQuery)
-	return NewBuilder(tempQuery).buildWheresWithSoftDeleteIndex(startIndex)
+	whereSQL, whereArgs := NewBuilder(tempQuery).buildWheresWithSoftDeleteIndex(startIndex)
+	if innerAlias != "" {
+		whereSQL = replaceRelationTableQualifier(whereSQL, relationTable, innerAlias)
+	}
+	return whereSQL, whereArgs
 }
 
 // buildCountSubquery builds a COUNT subquery for a relationship.
@@ -551,12 +618,20 @@ func (b *Builder) buildCountSubquery(cq countQuery, placeholderFunc func(int) st
 		return subqueryResult{sql: "", args: nil}
 	}
 
+	innerTableSQL := b.quoteIdentifier(relationTable)
+	foreignKeySQL := b.quoteIdentifier(foreignKeyColumn)
+	innerAlias := ""
+	if relationTablesShadow(relationTable, b.query.table) {
+		innerAlias = "__neat_relation"
+		innerTableSQL += " " + b.quoteIdentifier(innerAlias)
+		foreignKeySQL = b.quoteIdentifier(innerAlias + "." + foreignKeyColumn)
+	}
 	subquerySQL := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = %s.id",
-		b.quoteIdentifier(relationTable),
-		b.quoteIdentifier(foreignKeyColumn),
-		b.quoteIdentifier(b.query.table))
+		innerTableSQL,
+		foreignKeySQL,
+		b.outerTableQualifier())
 
-	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, cq.constraint, startIndex)
+	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, cq.constraint, startIndex, innerAlias)
 	if whereParts != "" {
 		subquerySQL += " AND (" + whereParts + ")"
 	}
@@ -589,12 +664,20 @@ func (b *Builder) buildExistsSubquery(eq existsQuery, placeholderFunc func(int) 
 		return subqueryResult{sql: "", args: nil}
 	}
 
+	innerTableSQL := b.quoteIdentifier(relationTable)
+	foreignKeySQL := b.quoteIdentifier(foreignKeyColumn)
+	innerAlias := ""
+	if relationTablesShadow(relationTable, b.query.table) {
+		innerAlias = "__neat_relation"
+		innerTableSQL += " " + b.quoteIdentifier(innerAlias)
+		foreignKeySQL = b.quoteIdentifier(innerAlias + "." + foreignKeyColumn)
+	}
 	subquerySQL := fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = %s.id",
-		b.quoteIdentifier(relationTable),
-		b.quoteIdentifier(foreignKeyColumn),
-		b.quoteIdentifier(b.query.table))
+		innerTableSQL,
+		foreignKeySQL,
+		b.outerTableQualifier())
 
-	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, eq.constraint, startIndex)
+	whereParts, whereArgs := b.buildRelationSubqueryWhere(relationTable, relatedModel, eq.constraint, startIndex, innerAlias)
 	if whereParts != "" {
 		subquerySQL += " AND (" + whereParts + ")"
 	}

@@ -56,6 +56,29 @@ func expandInPlaceholders(query string, placeholders []string) string {
 	return query
 }
 
+func expandSliceWhereArgument(query string, args []any) (string, []any) {
+	if len(args) != 1 {
+		return query, args
+	}
+	if _, isBinaryScalar := args[0].([]byte); isBinaryScalar {
+		return query, args
+	}
+	slice, ok := toAnySlice(args[0])
+	if !ok {
+		return query, args
+	}
+	upper := strings.ToUpper(query)
+	eligible := strings.Contains(query, "(?)") || strings.Contains(upper, " IN ?") || strings.Contains(upper, " NOT IN ?")
+	if !eligible {
+		return query, args
+	}
+	placeholders := make([]string, len(slice))
+	for i := range slice {
+		placeholders[i] = "?"
+	}
+	return expandInPlaceholders(query, placeholders), slice
+}
+
 // buildWheresWithSoftDelete prepends the soft-delete condition when the model implements
 // SoftDeleteColumnNamer and neither includeSoftDeleted nor onlySoftDeleted is set.
 func (b *Builder) buildWheresWithSoftDelete() (string, []any) {
@@ -79,19 +102,11 @@ func (b *Builder) buildWheres() (string, []any) {
 			parts = append(parts, strings.ToUpper(where._type))
 		}
 
-		// Expand IN (?) / NOT IN (?) when the single arg is a slice of any type.
+		// Expand IN (?) / NOT IN (?) only when the clause has an eligible IN
+		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		if len(clauseArgs) == 1 {
-			if slice, ok := toAnySlice(clauseArgs[0]); ok {
-				placeholders := make([]string, len(slice))
-				for j := range slice {
-					placeholders[j] = "?"
-				}
-				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
-				clauseArgs = slice
-			}
-		}
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs)
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))
@@ -125,19 +140,11 @@ func (b *Builder) buildWheresWithIndex(startIndex int) (string, []any) {
 			parts = append(parts, strings.ToUpper(where._type))
 		}
 
-		// Expand IN (?) / NOT IN (?) when the single arg is a slice of any type.
+		// Expand IN (?) / NOT IN (?) only when the clause has an eligible IN
+		// placeholder. Slice-typed scalar values such as []byte remain one binding.
 		clauseQuery := where.query
 		clauseArgs := where.args
-		if len(clauseArgs) == 1 {
-			if slice, ok := toAnySlice(clauseArgs[0]); ok {
-				placeholders := make([]string, len(slice))
-				for j := range slice {
-					placeholders[j] = "?"
-				}
-				clauseQuery = expandInPlaceholders(clauseQuery, placeholders)
-				clauseArgs = slice
-			}
-		}
+		clauseQuery, clauseArgs = expandSliceWhereArgument(clauseQuery, clauseArgs)
 
 		// Replace remaining placeholders with dialect-specific ones.
 		replacedQuery, nextPlaceholderIndex := replaceQuestionMarkPlaceholders(clauseQuery, placeholderFunc, placeholderIndex, scanDialect(b.query), len(clauseArgs))

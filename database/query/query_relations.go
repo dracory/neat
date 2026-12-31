@@ -39,8 +39,8 @@ func (q *Query) initializeRelations(v reflect.Value) {
 
 	for _, relation := range q.withRelations {
 		relation = strings.Split(relation, ".")[0]
-		field := v.FieldByName(relation)
-		if !field.IsValid() {
+		field, err := relationFieldByName(v, relation)
+		if err != nil {
 			continue
 		}
 

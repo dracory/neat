@@ -537,6 +537,16 @@ type relationCustomUser struct {
 	PostsExists bool
 }
 
+type relationEmployee struct {
+	ID                 int
+	RelationEmployeeID sql.NullInt64
+	Reports            []relationEmployee
+	ReportsCount       int
+	ReportsExists      bool
+}
+
+func (relationEmployee) TableName() string { return "employees" }
+
 func TestEagerLoadingNestedRelationsAreBatched(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -1007,6 +1017,249 @@ func TestManyToManyEagerLoadingIsBatched(t *testing.T) {
 	}
 }
 
+func TestEagerLoadingDoesNotRequireChildKeyFields(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, user_id INTEGER)",
+		"INSERT INTO users (id, name) VALUES (1, 'u1')",
+		"INSERT INTO posts (id, title, user_id) VALUES (1, 'p1', 1), (2, 'p2', 1)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID    int
+		Title string
+	}
+	type User struct {
+		ID    int
+		Name  string
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Posts").Find(&users); err != nil {
+		t.Fatalf("lightweight has-many eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 2 {
+		t.Fatalf("lightweight has-many rows were not attached: %+v", users)
+	}
+}
+
+func TestBelongsToEagerLoadingDoesNotRequireRelatedIDField(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER)",
+		"INSERT INTO users (id, name) VALUES (1, 'u1')",
+		"INSERT INTO posts (id, user_id) VALUES (1, 1)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type User struct {
+		Name string
+	}
+	type Post struct {
+		ID     int
+		UserID int
+		User   *User
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var posts []Post
+	if err := q.Model(&Post{}).With("User").Find(&posts); err != nil {
+		t.Fatalf("lightweight belongs-to eager loading failed: %v", err)
+	}
+	if len(posts) != 1 || posts[0].User == nil || posts[0].User.Name != "u1" {
+		t.Fatalf("lightweight belongs-to row was not attached: %+v", posts)
+	}
+}
+
+func TestManyToManyEagerLoadingDoesNotRequireRelatedIDField(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER)",
+		"INSERT INTO users (id) VALUES (1)",
+		"INSERT INTO roles (id, name) VALUES (1, 'admin')",
+		"INSERT INTO user_roles (user_id, role_id) VALUES (1, 1)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		Name string
+	}
+	type User struct {
+		ID    int
+		Roles []Role `neat:"many_to_many:user_roles"`
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Roles").Find(&users); err != nil {
+		t.Fatalf("lightweight many-to-many eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Roles) != 1 || users[0].Roles[0].Name != "admin" {
+		t.Fatalf("lightweight many-to-many row was not attached: %+v", users)
+	}
+}
+
+func TestHasManyEagerLoadingUsesDatabaseKeyEquality(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id TEXT COLLATE NOCASE PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id TEXT COLLATE NOCASE)",
+		"INSERT INTO users (id) VALUES ('acme')",
+		"INSERT INTO posts (id, user_id) VALUES (1, 'Acme')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID     int
+		UserID string
+	}
+	type User struct {
+		ID    string
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Posts").Find(&users); err != nil {
+		t.Fatalf("case-insensitive has-many eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 {
+		t.Fatalf("case-insensitive has-many row was not attached: %+v", users)
+	}
+}
+
+func TestManyToManyEagerLoadingUsesDatabaseKeyEquality(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE accounts (code TEXT COLLATE NOCASE PRIMARY KEY)",
+		"CREATE TABLE roles (code TEXT COLLATE NOCASE PRIMARY KEY, name TEXT)",
+		"CREATE TABLE account_roles (account_code TEXT COLLATE NOCASE NOT NULL, role_code TEXT COLLATE NOCASE NOT NULL)",
+		"INSERT INTO accounts (code) VALUES ('acme')",
+		"INSERT INTO roles (code, name) VALUES ('editor', 'Editor')",
+		"INSERT INTO account_roles (account_code, role_code) VALUES ('Acme', 'Editor')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Role struct {
+		Code string `db:"code"`
+		Name string `db:"name"`
+	}
+	type Account struct {
+		Code  string `db:"code"`
+		Roles []Role `db:"-" neat:"many_to_many:account_roles;foreignPivotKey:account_code;relatedPivotKey:role_code;localKey:code;relatedKey:code"`
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var accounts []Account
+	if err := q.Model(&Account{}).With("Roles").Find(&accounts); err != nil {
+		t.Fatalf("case-insensitive many-to-many eager loading failed: %v", err)
+	}
+	if len(accounts) != 1 || len(accounts[0].Roles) != 1 || accounts[0].Roles[0].Name != "Editor" {
+		t.Fatalf("case-insensitive many-to-many row was not attached: %+v", accounts)
+	}
+}
+
+func TestNestedEagerLoadingAllocatesEmbeddedPointerRelations(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER)",
+		"CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER, body TEXT)",
+		"INSERT INTO users (id) VALUES (1)",
+		"INSERT INTO posts (id, user_id) VALUES (1, 1)",
+		"INSERT INTO comments (id, post_id, body) VALUES (1, 1, 'hello')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Comment struct {
+		ID     int
+		PostID int
+		Body   string
+	}
+	type PostRelations struct {
+		Comments []Comment
+	}
+	type Post struct {
+		ID     int
+		UserID int
+		*PostRelations
+	}
+	type User struct {
+		ID    int
+		Posts []Post
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	if err := q.Model(&User{}).With("Posts.Comments").Find(&users); err != nil {
+		t.Fatalf("embedded-pointer nested eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 || users[0].Posts[0].PostRelations == nil || len(users[0].Posts[0].Comments) != 1 {
+		t.Fatalf("embedded-pointer nested relation was not loaded: %+v", users)
+	}
+}
+
 func TestWithCountAndExistsUseTableNameAndSoftDeletes(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -1040,5 +1293,154 @@ func TestWithCountAndExistsUseTableNameAndSoftDeletes(t *testing.T) {
 	logs := q.GetQueryLog()
 	if len(logs) == 0 || !strings.Contains(logs[0].Query, "custom_relation_posts") || !strings.Contains(logs[0].Query, "deleted_at IS NULL") {
 		t.Fatalf("count/exists subqueries did not use the custom table and soft-delete filter: %#v", logs)
+	}
+}
+
+func TestWithCountAndExistsCorrelateSelfRelations(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE employees (id INTEGER PRIMARY KEY, relation_employee_id INTEGER)",
+		"INSERT INTO employees (id, relation_employee_id) VALUES (1, NULL), (2, 1), (3, 1)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var employees []relationEmployee
+	if err := q.Model(&relationEmployee{}).WithCount("Reports").WithExists("Reports").Find(&employees); err != nil {
+		t.Fatalf("self-relation count/exists failed: %v", err)
+	}
+	counts := make(map[int]int)
+	exists := make(map[int]bool)
+	for _, employee := range employees {
+		counts[employee.ID] = employee.ReportsCount
+		exists[employee.ID] = employee.ReportsExists
+	}
+	if counts[1] != 2 || !exists[1] || counts[2] != 0 || exists[2] || counts[3] != 0 || exists[3] {
+		t.Fatalf("self-relation count/exists was not correlated to the outer row: %+v", employees)
+	}
+
+	var constrainedEmployees []relationEmployee
+	constraint := func(q orm.Query) orm.Query {
+		return q.Where("employees.id", 2)
+	}
+	err = q.Model(&relationEmployee{}).WithCount("Reports", constraint).WithExists("Reports", constraint).Find(&constrainedEmployees)
+	if err != nil {
+		t.Fatalf("table-qualified self-relation constraint failed: %v", err)
+	}
+	for _, employee := range constrainedEmployees {
+		if employee.ID == 1 && employee.ReportsCount != 1 {
+			t.Fatalf("table-qualified self-relation constraint was not applied to the inner alias: %+v", constrainedEmployees)
+		}
+	}
+}
+
+func TestWithCountBinaryConstraintStaysOneBinding(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, digest BLOB)",
+		"INSERT INTO users (id) VALUES (1)",
+		"INSERT INTO posts (id, user_id, digest) VALUES (1, 1, x'0102'), (2, 1, x'0103')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	type Post struct {
+		ID     int
+		UserID int
+		Digest []byte
+	}
+	type User struct {
+		ID         int
+		Posts      []Post `db:"-"`
+		PostsCount int
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	err = q.Model(&User{}).WithCount("Posts", func(q orm.Query) orm.Query {
+		return q.Where("digest = ?", []byte{1, 2})
+	}).Find(&users)
+	if err != nil {
+		t.Fatalf("binary-constrained WithCount failed: %v", err)
+	}
+	if len(users) != 1 || users[0].PostsCount != 1 {
+		t.Fatalf("binary constraint was not bound as one scalar: %+v", users)
+	}
+}
+
+func TestManyToManyLimitSpansLargeRelatedKeySet(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT)",
+		"CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER)",
+		"INSERT INTO users (id) VALUES (1)",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("Failed to begin setup transaction: %v", err)
+	}
+	for i := 1; i <= 501; i++ {
+		if _, err := tx.Exec("INSERT INTO roles (id, name) VALUES (?, ?)", i, "role"); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("Failed to insert role: %v", err)
+		}
+		if _, err := tx.Exec("INSERT INTO user_roles (user_id, role_id) VALUES (1, ?)", i); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("Failed to insert pivot row: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Failed to commit setup transaction: %v", err)
+	}
+
+	type Role struct {
+		ID   int
+		Name string
+	}
+	type User struct {
+		ID    int
+		Roles []Role `neat:"many_to_many:user_roles"`
+	}
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []User
+	err = q.Model(&User{}).With("Roles", func(q orm.Query) orm.Query {
+		return q.Order("id DESC").Limit(1)
+	}).Find(&users)
+	if err != nil {
+		t.Fatalf("limited many-to-many eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Roles) != 1 || users[0].Roles[0].ID != 501 {
+		t.Fatalf("limit/order was not applied once across the full related key set: %+v", users)
 	}
 }

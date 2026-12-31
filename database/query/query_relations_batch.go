@@ -259,6 +259,9 @@ func normalizeRelationKey(value any) any {
 	if value == nil {
 		return nil
 	}
+	if v := reflect.ValueOf(value); v.IsValid() && v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil
+	}
 	if valuer, ok := value.(driver.Valuer); ok {
 		if valuerValue, err := valuer.Value(); err == nil {
 			value = valuerValue
@@ -342,7 +345,78 @@ func collectRelationKeys(parents []reflect.Value, key string, dialect string) (r
 	return result, nil
 }
 
-func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, relationType reflect.Type, relation, kind string) ([]reflect.Value, error) {
+const relationKeyMetadataColumn = "__neat_relation_key"
+
+type relationLoadedRow struct {
+	value       reflect.Value
+	key         any
+	keyIdentity string
+}
+
+func relationKeysNeedDatabaseEquality(values []any) bool {
+	for _, value := range values {
+		if _, ok := normalizeRelationKey(value).(string); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func relationBatchSizeForValues(q *Query, values []any) int {
+	size := relationInBatchSize(q)
+	if relationKeysNeedDatabaseEquality(values) && size > 1 {
+		return size / 2
+	}
+	return size
+}
+
+func relationKeyMatchExpression(q *Query, column string, values []any) (string, []any, bool) {
+	quotedColumn := NewBuilder(q).quoteIdentifier(column)
+	if !relationKeysNeedDatabaseEquality(values) {
+		return quotedColumn, nil, false
+	}
+	parts := make([]string, len(values))
+	for i := range values {
+		parts[i] = fmt.Sprintf("WHEN ? THEN %d", i)
+	}
+	return fmt.Sprintf("CASE %s %s ELSE NULL END", quotedColumn, strings.Join(parts, " ")), append([]any{}, values...), true
+}
+
+func replaceGeneratedPlaceholders(expression string, placeholder func(int) string, startIndex, count int) string {
+	for i := 0; i < count; i++ {
+		expression = strings.Replace(expression, "?", placeholder(startIndex+i), 1)
+	}
+	return expression
+}
+
+func addRelationKeyMetadataSelect(relatedQuery *Query, column string, values []any) bool {
+	expression, args, useOrdinal := relationKeyMatchExpression(relatedQuery, column, values)
+	alias := NewBuilder(relatedQuery).quoteIdentifier(relationKeyMetadataColumn)
+	relatedQuery.Select(fmt.Sprintf("%s AS %s", expression, alias), args...)
+	return useOrdinal
+}
+
+func relationKeyOrdinal(value any) (int, bool) {
+	value = normalizeRelationKey(value)
+	if value == nil {
+		return 0, false
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return int(v.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return int(v.Uint()), true
+	case reflect.Float32, reflect.Float64:
+		floatValue := v.Float()
+		if math.Trunc(floatValue) == floatValue {
+			return int(floatValue), true
+		}
+	}
+	return 0, false
+}
+
+func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, relationType reflect.Type, relation, kind string) ([]relationLoadedRow, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("database connection is nil")
 	}
@@ -366,17 +440,30 @@ func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, rel
 	if err != nil {
 		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to get columns for %s relation %s: %w", kind, relation, err))
 	}
+	metadataIndex := -1
+	for i, column := range columns {
+		if strings.EqualFold(column, relationKeyMetadataColumn) {
+			metadataIndex = i
+			break
+		}
+	}
+	if metadataIndex < 0 {
+		return nil, fmt.Errorf("relation key metadata column missing for %s relation %s", kind, relation)
+	}
 
-	result := make([]reflect.Value, 0)
+	result := make([]relationLoadedRow, 0)
 	for rows.Next() {
 		dest := reflect.New(relationType)
 		destValue := dest.Elem()
 		values := structScanDests(destValue, columns)
+		var metadataValue any
+		values[metadataIndex] = &metadataValue
 		if err := rows.Scan(values...); err != nil {
 			return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("failed to scan row for %s relation %s: %w", kind, relation, err))
 		}
 		copyScanResults(destValue, columns, values)
-		result = append(result, destValue)
+		key := normalizeScanValue(metadataValue)
+		result = append(result, relationLoadedRow{value: destValue, key: key, keyIdentity: relationKeyIdentity(key)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, q.failQueryAfterLog(querySQL, args, start, fmt.Errorf("error iterating %s relation %s rows: %w", kind, relation, err))
@@ -384,12 +471,12 @@ func (q *Query) executeRelationSelect(conn rowsQuerier, relatedQuery *Query, rel
 	return result, nil
 }
 
-func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (*Query, error), conn rowsQuerier, relationType reflect.Type, node *relationNode, keyColumn string, values []any, kind string) ([]reflect.Value, error) {
+func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (*Query, error), conn rowsQuerier, relationType reflect.Type, node *relationNode, keyColumn string, values []any, kind string) ([]relationLoadedRow, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
-	chunks := chunkRelationValues(values, relationInBatchSize(q))
-	rows := make([]reflect.Value, 0)
+	chunks := chunkRelationValues(values, relationBatchSizeForValues(q, values))
+	rows := make([]relationLoadedRow, 0)
 	for i, chunk := range chunks {
 		relatedQuery := baseQuery
 		if i > 0 || relatedQuery == nil {
@@ -400,21 +487,62 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 			}
 		}
 		prependRelationMembership(relatedQuery, keyColumn, chunk)
+		useOrdinal := addRelationKeyMetadataSelect(relatedQuery, keyColumn, chunk)
 		chunkRows, err := q.executeRelationSelect(conn, relatedQuery, relationType, node.path, kind)
 		if err != nil {
 			return nil, err
+		}
+		if useOrdinal {
+			for rowIndex, row := range chunkRows {
+				ordinal, ok := relationKeyOrdinal(row.key)
+				if !ok || ordinal < 0 || ordinal >= len(chunk) {
+					return nil, fmt.Errorf("invalid relation key ordinal for %s relation %s", kind, node.path)
+				}
+				row.keyIdentity = relationKeyIdentity(chunk[ordinal])
+				chunkRows[rowIndex] = row
+			}
 		}
 		rows = append(rows, chunkRows...)
 	}
 	return rows, nil
 }
 
+func relationFieldByName(parent reflect.Value, name string) (reflect.Value, error) {
+	if !parent.IsValid() || parent.Kind() != reflect.Struct {
+		return reflect.Value{}, fmt.Errorf("relation parent is not a struct")
+	}
+	structField, ok := parent.Type().FieldByName(name)
+	if !ok {
+		return reflect.Value{}, fmt.Errorf("relation field %s not found on %s", name, parent.Type().Name())
+	}
+	current := parent
+	for _, index := range structField.Index {
+		for current.Kind() == reflect.Pointer {
+			if current.IsNil() {
+				if !current.CanSet() {
+					return reflect.Value{}, fmt.Errorf("embedded pointer for relation field %s on %s is nil and cannot be allocated", name, parent.Type().Name())
+				}
+				current.Set(reflect.New(current.Type().Elem()))
+			}
+			current = current.Elem()
+		}
+		if current.Kind() != reflect.Struct {
+			return reflect.Value{}, fmt.Errorf("cannot traverse embedded field for relation %s on %s", name, parent.Type().Name())
+		}
+		current = current.Field(index)
+	}
+	if !current.IsValid() {
+		return reflect.Value{}, fmt.Errorf("relation field %s not found on %s", name, parent.Type().Name())
+	}
+	return current, nil
+}
+
 func relationFieldForParents(parents []reflect.Value, node *relationNode) (reflect.Value, error) {
 	if len(parents) == 0 {
 		return reflect.Value{}, fmt.Errorf("no parent records for relation %s", node.path)
 	}
-	field := parents[0].FieldByName(node.name)
-	if !field.IsValid() {
+	field, err := relationFieldByName(parents[0], node.name)
+	if err != nil {
 		return reflect.Value{}, fmt.Errorf("relation %s not found on %s", node.path, parents[0].Type().Name())
 	}
 	return field, nil
@@ -422,8 +550,8 @@ func relationFieldForParents(parents []reflect.Value, node *relationNode) (refle
 
 func initializeEmptyRelationFields(parents []reflect.Value, node *relationNode) error {
 	for _, parent := range parents {
-		field := parent.FieldByName(node.name)
-		if !field.IsValid() {
+		field, err := relationFieldByName(parent, node.name)
+		if err != nil {
 			return fmt.Errorf("relation %s not found on %s", node.path, parent.Type().Name())
 		}
 		if !field.CanSet() {
@@ -506,16 +634,14 @@ func (q *Query) loadHasManyBatchInternal(parents []reflect.Value, node *relation
 
 	rowsByParent := make(map[string][]reflect.Value)
 	for _, row := range rows {
-		foreignKeyValue, err := relationKeyValue(row, foreignKeyColumn, dialect)
-		if err != nil {
-			return fmt.Errorf("failed to read foreign key for has-many relation %s: %w", node.path, err)
-		}
-		identity := relationKeyIdentity(foreignKeyValue)
-		rowsByParent[identity] = append(rowsByParent[identity], row)
+		rowsByParent[row.keyIdentity] = append(rowsByParent[row.keyIdentity], row.value)
 	}
 
 	for i, parent := range parents {
-		parentField := parent.FieldByName(node.name)
+		parentField, err := relationFieldByName(parent, node.name)
+		if err != nil {
+			return err
+		}
 		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
 		for _, row := range rowsByParent[parentKeys.parentKeys[i]] {
 			slice = appendRelationRow(slice, row)
@@ -584,11 +710,7 @@ func (q *Query) loadBelongsToBatchInternal(parents []reflect.Value, node *relati
 
 	rowsByID := make(map[string]reflect.Value)
 	for _, row := range rows {
-		idValue, err := relationKeyValue(row, "id", dialect)
-		if err != nil {
-			return fmt.Errorf("failed to read related key for relation %s: %w", node.path, err)
-		}
-		rowsByID[relationKeyIdentity(idValue)] = row
+		rowsByID[row.keyIdentity] = row.value
 	}
 
 	for i, parent := range parents {
@@ -596,7 +718,11 @@ func (q *Query) loadBelongsToBatchInternal(parents []reflect.Value, node *relati
 		if !ok {
 			continue
 		}
-		parent.FieldByName(node.name).Set(copyRelationRowPointer(row))
+		parentField, err := relationFieldByName(parent, node.name)
+		if err != nil {
+			return err
+		}
+		parentField.Set(copyRelationRowPointer(row))
 	}
 	return nil
 }
@@ -655,13 +781,8 @@ func (q *Query) loadHasOneBatchInternal(parents []reflect.Value, node *relationN
 
 	rowsByParent := make(map[string]reflect.Value)
 	for _, row := range rows {
-		foreignKeyValue, err := relationKeyValue(row, foreignKeyColumn, dialect)
-		if err != nil {
-			return fmt.Errorf("failed to read foreign key for has-one relation %s: %w", node.path, err)
-		}
-		identity := relationKeyIdentity(foreignKeyValue)
-		if _, exists := rowsByParent[identity]; !exists {
-			rowsByParent[identity] = row
+		if _, exists := rowsByParent[row.keyIdentity]; !exists {
+			rowsByParent[row.keyIdentity] = row.value
 		}
 	}
 
@@ -670,7 +791,11 @@ func (q *Query) loadHasOneBatchInternal(parents []reflect.Value, node *relationN
 		if !ok {
 			continue
 		}
-		parent.FieldByName(node.name).Set(copyRelationRowPointer(row))
+		parentField, err := relationFieldByName(parent, node.name)
+		if err != nil {
+			return err
+		}
+		parentField.Set(copyRelationRowPointer(row))
 	}
 	return nil
 }
@@ -698,21 +823,25 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 	if q.driver != nil {
 		placeholder = q.driver.Placeholder
 	}
-	for _, chunk := range chunkRelationValues(parentIDs, relationInBatchSize(q)) {
+	for _, chunk := range chunkRelationValues(parentIDs, relationBatchSizeForValues(q, parentIDs)) {
 		placeholders := make([]string, len(chunk))
+		parentExpression, parentExpressionArgs, useParentOrdinal := relationKeyMatchExpression(q, cfg.ForeignPivotKey, chunk)
+		parentExpression = replaceGeneratedPlaceholders(parentExpression, placeholder, 1, len(parentExpressionArgs))
 		for i := range chunk {
-			placeholders[i] = placeholder(i + 1)
+			placeholders[i] = placeholder(len(parentExpressionArgs) + i + 1)
 		}
 		pivotSQL := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s IN (%s)",
-			cfg.ForeignPivotKey, cfg.RelatedPivotKey, cfg.PivotTable, cfg.ForeignPivotKey, strings.Join(placeholders, ", "))
+			parentExpression, cfg.RelatedPivotKey, cfg.PivotTable, cfg.ForeignPivotKey, strings.Join(placeholders, ", "))
+		queryArgs := append([]any{}, parentExpressionArgs...)
+		queryArgs = append(queryArgs, chunk...)
 		ctx, cancel := q.timeoutContext()
 		start := time.Now()
-		rows, err := conn.QueryContext(ctx, pivotSQL, chunk...)
+		rows, err := conn.QueryContext(ctx, pivotSQL, queryArgs...)
 		if err != nil {
 			cancel()
-			return nil, nil, q.failQuery(pivotSQL, chunk, start, fmt.Errorf("failed to query pivot table for many-to-many relation %s: %w", relation, err))
+			return nil, nil, q.failQuery(pivotSQL, queryArgs, start, fmt.Errorf("failed to query pivot table for many-to-many relation %s: %w", relation, err))
 		}
-		q.logQuery(pivotSQL, chunk, start)
+		q.logQuery(pivotSQL, queryArgs, start)
 
 		for rows.Next() {
 			var parentID any
@@ -720,9 +849,18 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 			if err := rows.Scan(&parentID, &relatedID); err != nil {
 				_ = rows.Close()
 				cancel()
-				return nil, nil, q.failQueryAfterLog(pivotSQL, chunk, start, fmt.Errorf("failed to scan pivot keys for many-to-many relation %s: %w", relation, err))
+				return nil, nil, q.failQueryAfterLog(pivotSQL, queryArgs, start, fmt.Errorf("failed to scan pivot keys for many-to-many relation %s: %w", relation, err))
 			}
 			parentIdentity := relationKeyIdentity(parentID)
+			if useParentOrdinal {
+				ordinal, ok := relationKeyOrdinal(parentID)
+				if !ok || ordinal < 0 || ordinal >= len(chunk) {
+					_ = rows.Close()
+					cancel()
+					return nil, nil, fmt.Errorf("invalid pivot parent key ordinal for many-to-many relation %s", relation)
+				}
+				parentIdentity = relationKeyIdentity(chunk[ordinal])
+			}
 			relatedIdentity := relationKeyIdentity(relatedID)
 			if membership[parentIdentity] == nil {
 				membership[parentIdentity] = make(map[string]bool)
@@ -736,12 +874,43 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			cancel()
-			return nil, nil, q.failQueryAfterLog(pivotSQL, chunk, start, fmt.Errorf("error iterating pivot rows for many-to-many relation %s: %w", relation, err))
+			return nil, nil, q.failQueryAfterLog(pivotSQL, queryArgs, start, fmt.Errorf("error iterating pivot rows for many-to-many relation %s: %w", relation, err))
 		}
 		_ = rows.Close()
 		cancel()
 	}
 	return membership, relatedIDs, nil
+}
+
+func (q *Query) loadManyToManyConstrainedSingleParent(parent reflect.Value, node *relationNode, cfg association.ManyToManyConfig, baseQuery *Query, parentKey any, conn rowsQuerier) error {
+	groupRelationWheres(baseQuery)
+	builder := NewBuilder(baseQuery)
+	membershipSQL := fmt.Sprintf("%s IN (SELECT %s FROM %s WHERE %s = ?)",
+		builder.quoteIdentifier(cfg.RelatedKey),
+		builder.quoteIdentifier(cfg.RelatedPivotKey),
+		builder.quoteIdentifier(cfg.PivotTable),
+		builder.quoteIdentifier(cfg.ForeignPivotKey))
+	baseQuery.wheres = append([]whereClause{{_type: "and", query: membershipSQL, args: []any{parentKey}}}, baseQuery.wheres...)
+	baseQuery.Select(fmt.Sprintf("%s AS %s", builder.quoteIdentifier(cfg.RelatedKey), builder.quoteIdentifier(relationKeyMetadataColumn)))
+
+	field, err := relationFieldByName(parent, node.name)
+	if err != nil {
+		return err
+	}
+	relationType, err := relationTypeFromFieldType(field.Type())
+	if err != nil {
+		return fmt.Errorf("relation %s is unsupported: %w", node.path, err)
+	}
+	rows, err := q.executeRelationSelect(conn, baseQuery, relationType, node.path, "many-to-many")
+	if err != nil {
+		return err
+	}
+	slice := reflect.MakeSlice(field.Type(), 0, len(rows))
+	for _, row := range rows {
+		slice = appendRelationRow(slice, row.value)
+	}
+	field.Set(slice)
+	return nil
 }
 
 func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relationNode, cfg association.ManyToManyConfig, conn rowsQuerier, allowPerParentFallback bool) error {
@@ -779,14 +948,17 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 	if err != nil {
 		return err
 	}
-	limited := baseQuery.limit != nil || baseQuery.offset != nil
-	if limited && allowPerParentFallback && len(parents) > 1 {
-		for _, parent := range parents {
-			if err := q.loadManyToManyBatchInternal([]reflect.Value{parent}, node, cfg, conn, false); err != nil {
-				return err
+	requiresPerParentQuery := baseQuery.limit != nil || baseQuery.offset != nil || len(baseQuery.orders) > 0
+	if requiresPerParentQuery {
+		if allowPerParentFallback && len(parents) > 1 {
+			for _, parent := range parents {
+				if err := q.loadManyToManyBatchInternal([]reflect.Value{parent}, node, cfg, conn, false); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
-		return nil
+		return q.loadManyToManyConstrainedSingleParent(parents[0], node, cfg, baseQuery, parentKeys.values[0], conn)
 	}
 
 	membership, relatedIDs, err := q.manyToManyPivotRows(conn, cfg, parentKeys.values, node.path)
@@ -809,15 +981,14 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 	}
 	orderedRows := make([]orderedRow, 0, len(rows))
 	for _, row := range rows {
-		relatedKeyValue, err := relationKeyValue(row, cfg.RelatedKey, dialect)
-		if err != nil {
-			return fmt.Errorf("failed to read related key for many-to-many relation %s: %w", node.path, err)
-		}
-		orderedRows = append(orderedRows, orderedRow{key: relationKeyIdentity(relatedKeyValue), value: row})
+		orderedRows = append(orderedRows, orderedRow{key: row.keyIdentity, value: row.value})
 	}
 
 	for i, parent := range parents {
-		parentField := parent.FieldByName(node.name)
+		parentField, err := relationFieldByName(parent, node.name)
+		if err != nil {
+			return err
+		}
 		slice := reflect.MakeSlice(parentField.Type(), 0, 0)
 		parentMembership := membership[parentKeys.parentKeys[i]]
 		for _, row := range orderedRows {
@@ -830,12 +1001,12 @@ func (q *Query) loadManyToManyBatchInternal(parents []reflect.Value, node *relat
 	return nil
 }
 
-func collectRelationChildren(parents []reflect.Value, node *relationNode) []reflect.Value {
+func collectRelationChildren(parents []reflect.Value, node *relationNode) ([]reflect.Value, error) {
 	children := make([]reflect.Value, 0)
 	for _, parent := range parents {
-		field := parent.FieldByName(node.name)
-		if !field.IsValid() {
-			continue
+		field, err := relationFieldByName(parent, node.name)
+		if err != nil {
+			return nil, err
 		}
 		switch field.Kind() {
 		case reflect.Pointer:
@@ -857,7 +1028,7 @@ func collectRelationChildren(parents []reflect.Value, node *relationNode) []refl
 			}
 		}
 	}
-	return children
+	return children, nil
 }
 
 func (q *Query) loadRelationNodes(parents []reflect.Value, nodes []*relationNode, conn rowsQuerier) error {
@@ -889,7 +1060,10 @@ func (q *Query) loadRelationNodes(parents []reflect.Value, nodes []*relationNode
 		}
 
 		if len(node.childOrder) > 0 {
-			children := collectRelationChildren(parents, node)
+			children, err := collectRelationChildren(parents, node)
+			if err != nil {
+				return err
+			}
 			if len(children) > 0 {
 				if err := q.loadRelationNodes(children, node.childOrder, conn); err != nil {
 					return err
