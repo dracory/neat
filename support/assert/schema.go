@@ -25,7 +25,6 @@ type schemaTableSnapshot struct {
 	Engine      string                     `json:"engine"`
 	Name        string                     `json:"name"`
 	Schema      string                     `json:"schema"`
-	Size        *int                       `json:"size"`
 	Columns     []schemaColumnSnapshot     `json:"columns"`
 	Indexes     []schemaIndexSnapshot      `json:"indexes"`
 	ForeignKeys []schemaForeignKeySnapshot `json:"foreignKeys"`
