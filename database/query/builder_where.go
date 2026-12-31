@@ -60,9 +60,6 @@ func expandSliceWhereArgument(query string, args []any) (string, []any) {
 	if len(args) != 1 {
 		return query, args
 	}
-	if _, isBinaryScalar := args[0].([]byte); isBinaryScalar {
-		return query, args
-	}
 	slice, ok := toAnySlice(args[0])
 	if !ok {
 		return query, args

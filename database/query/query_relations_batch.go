@@ -346,6 +346,8 @@ func collectRelationKeys(parents []reflect.Value, key string, dialect string) (r
 }
 
 const relationKeyMetadataColumn = "__neat_relation_key"
+const relationKeyInputAlias = "__neat_relation_keys"
+const relationKeyInputOrdinalColumn = "__neat_ordinal"
 
 type relationLoadedRow struct {
 	value       reflect.Value
@@ -353,61 +355,99 @@ type relationLoadedRow struct {
 	keyIdentity string
 }
 
-func relationKeysNeedDatabaseEquality(values []any) bool {
-	for _, value := range values {
-		if _, ok := normalizeRelationKey(value).(string); ok {
-			return true
-		}
-	}
-	return false
-}
-
 func relationBatchSizeForValues(q *Query, values []any) int {
-	size := relationInBatchSize(q)
-	if relationKeysNeedDatabaseEquality(values) && size > 1 {
-		return size / 2
-	}
-	return size
+	return relationInBatchSize(q)
 }
 
-func relationKeyMatchExpression(q *Query, column string, values []any) (string, []any, bool) {
-	quotedColumn := NewBuilder(q).quoteIdentifier(column)
-	if !relationKeysNeedDatabaseEquality(values) {
-		return quotedColumn, nil, false
+func relationSupportsKeyInputJoin(q *Query) bool {
+	if q.driver == nil {
+		return true
 	}
-	parts := make([]string, len(values))
-	for i := range values {
-		parts[i] = fmt.Sprintf("WHEN ? THEN %d", i)
+	switch q.driver.Dialect() {
+	case "sqlite", "turso", "mysql", "postgres", "sqlserver", "oracle":
+		return true
+	default:
+		return false
 	}
-	return fmt.Sprintf("CASE %s %s ELSE NULL END", quotedColumn, strings.Join(parts, " ")), append([]any{}, values...), true
 }
 
-func replaceGeneratedPlaceholders(expression string, placeholder func(int) string, startIndex, count int) string {
+func relationRowQualifier(table string) string {
+	qualifier := baseTableQualifier(table)
+	if qualifier == "" {
+		qualifier = table
+	}
+	if index := strings.LastIndex(qualifier, "."); index >= 0 {
+		qualifier = qualifier[index+1:]
+	}
+	return strings.TrimSpace(qualifier)
+}
+
+func relationQualifiedColumn(q *Query, column string) string {
+	builder := NewBuilder(q)
+	if strings.Contains(column, ".") {
+		return builder.quoteIdentifier(column)
+	}
+	qualifier := relationRowQualifier(q.table)
+	if qualifier == "" {
+		return builder.quoteIdentifier(column)
+	}
+	return builder.quoteIdentifier(qualifier + "." + column)
+}
+
+func relationKeyInputUnionSQL(q *Query, count int) string {
+	builder := NewBuilder(q)
+	ordinalColumn := builder.quoteIdentifier(relationKeyInputOrdinalColumn)
+	fromDual := ""
+	if q.driver != nil && q.driver.Dialect() == "oracle" {
+		fromDual = " FROM DUAL"
+	}
+	selects := make([]string, count)
 	for i := 0; i < count; i++ {
-		expression = strings.Replace(expression, "?", placeholder(startIndex+i), 1)
+		selects[i] = fmt.Sprintf("SELECT %d AS %s%s", i, ordinalColumn, fromDual)
 	}
-	return expression
+	return strings.Join(selects, " UNION ALL ")
 }
 
-func addRelationKeyMetadataSelect(relatedQuery *Query, column string, values []any) bool {
+func addRelationKeyInputJoin(relatedQuery *Query, column string, values []any) {
+	builder := NewBuilder(relatedQuery)
+	inputSQL := relationKeyInputUnionSQL(relatedQuery, len(values))
+	inputAlias := builder.quoteIdentifier(relationKeyInputAlias)
+	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
+	targetColumn := relationQualifiedColumn(relatedQuery, column)
+	conditions := make([]string, len(values))
+	for i := range values {
+		conditions[i] = fmt.Sprintf("(%s = ? AND %s = %d)", targetColumn, inputOrdinal, i)
+	}
+	joinSQL := fmt.Sprintf("(%s) %s ON %s", inputSQL, inputAlias, strings.Join(conditions, " OR "))
+	relatedQuery.Join(joinSQL, values...)
+}
+
+func qualifyRelationWildcardSelect(relatedQuery *Query) {
 	builder := NewBuilder(relatedQuery)
 	for i, selectedColumn := range relatedQuery.selects {
 		if selectedColumn.expr != "*" {
 			continue
 		}
-		tableQualifier := baseTableQualifier(relatedQuery.table)
-		if tableQualifier == "" {
-			tableQualifier = relatedQuery.table
-		}
 		// Oracle does not accept a bare "*" alongside additional select
 		// expressions, so expand it to the base table's qualified star.
-		relatedQuery.selects[i].expr = builder.quoteIdentifier(tableQualifier) + ".*"
+		relatedQuery.selects[i].expr = builder.quoteIdentifier(relationRowQualifier(relatedQuery.table)) + ".*"
 		break
 	}
-	expression, args, useOrdinal := relationKeyMatchExpression(relatedQuery, column, values)
+}
+
+func addRelationOrdinalMetadataSelect(relatedQuery *Query) {
+	qualifyRelationWildcardSelect(relatedQuery)
+	builder := NewBuilder(relatedQuery)
+	ordinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
 	alias := builder.quoteIdentifier(relationKeyMetadataColumn)
-	relatedQuery.Select(fmt.Sprintf("%s AS %s", expression, alias), args...)
-	return useOrdinal
+	relatedQuery.Select(fmt.Sprintf("%s AS %s", ordinal, alias))
+}
+
+func addRelationRawKeyMetadataSelect(relatedQuery *Query, column string) {
+	qualifyRelationWildcardSelect(relatedQuery)
+	builder := NewBuilder(relatedQuery)
+	alias := builder.quoteIdentifier(relationKeyMetadataColumn)
+	relatedQuery.Select(fmt.Sprintf("%s AS %s", relationQualifiedColumn(relatedQuery, column), alias))
 }
 
 func relationKeyOrdinal(value any) (int, bool) {
@@ -500,13 +540,20 @@ func (q *Query) queryRelationRowsInBatches(baseQuery *Query, buildQuery func() (
 				return nil, err
 			}
 		}
-		prependRelationMembership(relatedQuery, keyColumn, chunk)
-		useOrdinal := addRelationKeyMetadataSelect(relatedQuery, keyColumn, chunk)
+		groupRelationWheres(relatedQuery)
+		useInputJoin := relationSupportsKeyInputJoin(q)
+		if useInputJoin {
+			addRelationKeyInputJoin(relatedQuery, keyColumn, chunk)
+			addRelationOrdinalMetadataSelect(relatedQuery)
+		} else {
+			prependRelationMembership(relatedQuery, keyColumn, chunk)
+			addRelationRawKeyMetadataSelect(relatedQuery, keyColumn)
+		}
 		chunkRows, err := q.executeRelationSelect(conn, relatedQuery, relationType, node.path, kind)
 		if err != nil {
 			return nil, err
 		}
-		if useOrdinal {
+		if useInputJoin {
 			for rowIndex, row := range chunkRows {
 				ordinal, ok := relationKeyOrdinal(row.key)
 				if !ok || ordinal < 0 || ordinal >= len(chunk) {
@@ -837,17 +884,32 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 	if q.driver != nil {
 		placeholder = q.driver.Placeholder
 	}
+	builder := NewBuilder(q)
+	inputAlias := builder.quoteIdentifier(relationKeyInputAlias)
+	inputOrdinal := builder.quoteIdentifier(relationKeyInputAlias + "." + relationKeyInputOrdinalColumn)
+	foreignPivotKey := builder.quoteIdentifier(cfg.ForeignPivotKey)
+	relatedPivotKey := builder.quoteIdentifier(cfg.RelatedPivotKey)
+	pivotTable := builder.quoteIdentifier(cfg.PivotTable)
 	for _, chunk := range chunkRelationValues(parentIDs, relationBatchSizeForValues(q, parentIDs)) {
-		placeholders := make([]string, len(chunk))
-		parentExpression, parentExpressionArgs, useParentOrdinal := relationKeyMatchExpression(q, cfg.ForeignPivotKey, chunk)
-		parentExpression = replaceGeneratedPlaceholders(parentExpression, placeholder, 1, len(parentExpressionArgs))
-		for i := range chunk {
-			placeholders[i] = placeholder(len(parentExpressionArgs) + i + 1)
+		useInputJoin := relationSupportsKeyInputJoin(q)
+		pivotSQL := ""
+		if useInputJoin {
+			inputSQL := relationKeyInputUnionSQL(q, len(chunk))
+			conditions := make([]string, len(chunk))
+			for i := range chunk {
+				conditions[i] = fmt.Sprintf("(%s = %s AND %s = %d)", foreignPivotKey, placeholder(i+1), inputOrdinal, i)
+			}
+			pivotSQL = fmt.Sprintf("SELECT %s, %s FROM %s JOIN (%s) %s ON %s",
+				inputOrdinal, relatedPivotKey, pivotTable, inputSQL, inputAlias, strings.Join(conditions, " OR "))
+		} else {
+			placeholders := make([]string, len(chunk))
+			for i := range chunk {
+				placeholders[i] = placeholder(i + 1)
+			}
+			pivotSQL = fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s IN (%s)",
+				foreignPivotKey, relatedPivotKey, pivotTable, foreignPivotKey, strings.Join(placeholders, ", "))
 		}
-		pivotSQL := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s IN (%s)",
-			parentExpression, cfg.RelatedPivotKey, cfg.PivotTable, cfg.ForeignPivotKey, strings.Join(placeholders, ", "))
-		queryArgs := append([]any{}, parentExpressionArgs...)
-		queryArgs = append(queryArgs, chunk...)
+		queryArgs := append([]any{}, chunk...)
 		ctx, cancel := q.timeoutContext()
 		start := time.Now()
 		rows, err := conn.QueryContext(ctx, pivotSQL, queryArgs...)
@@ -858,23 +920,26 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 		q.logQuery(pivotSQL, queryArgs, start)
 
 		for rows.Next() {
-			var parentID any
+			var parentOrdinalValue any
 			var relatedID any
-			if err := rows.Scan(&parentID, &relatedID); err != nil {
+			if err := rows.Scan(&parentOrdinalValue, &relatedID); err != nil {
 				_ = rows.Close()
 				cancel()
 				return nil, nil, q.failQueryAfterLog(pivotSQL, queryArgs, start, fmt.Errorf("failed to scan pivot keys for many-to-many relation %s: %w", relation, err))
 			}
-			parentIdentity := relationKeyIdentity(parentID)
-			if useParentOrdinal {
-				ordinal, ok := relationKeyOrdinal(parentID)
+			parentIdentity := ""
+			if useInputJoin {
+				ordinal, ok := relationKeyOrdinal(parentOrdinalValue)
 				if !ok || ordinal < 0 || ordinal >= len(chunk) {
 					_ = rows.Close()
 					cancel()
 					return nil, nil, fmt.Errorf("invalid pivot parent key ordinal for many-to-many relation %s", relation)
 				}
 				parentIdentity = relationKeyIdentity(chunk[ordinal])
+			} else {
+				parentIdentity = relationKeyIdentity(normalizeScanValue(parentOrdinalValue))
 			}
+			relatedID = normalizeScanValue(relatedID)
 			relatedIdentity := relationKeyIdentity(relatedID)
 			if membership[parentIdentity] == nil {
 				membership[parentIdentity] = make(map[string]bool)
@@ -897,15 +962,17 @@ func (q *Query) manyToManyPivotRows(conn rowsQuerier, cfg association.ManyToMany
 }
 
 func (q *Query) loadManyToManyConstrainedSingleParent(parent reflect.Value, node *relationNode, cfg association.ManyToManyConfig, baseQuery *Query, parentKey any, conn rowsQuerier) error {
+	_, relatedIDs, err := q.manyToManyPivotRows(conn, cfg, []any{parentKey}, node.path)
+	if err != nil {
+		return err
+	}
+	if len(relatedIDs) == 0 {
+		return nil
+	}
+
 	groupRelationWheres(baseQuery)
-	builder := NewBuilder(baseQuery)
-	membershipSQL := fmt.Sprintf("%s IN (SELECT %s FROM %s WHERE %s = ?)",
-		builder.quoteIdentifier(cfg.RelatedKey),
-		builder.quoteIdentifier(cfg.RelatedPivotKey),
-		builder.quoteIdentifier(cfg.PivotTable),
-		builder.quoteIdentifier(cfg.ForeignPivotKey))
-	baseQuery.wheres = append([]whereClause{{_type: "and", query: membershipSQL, args: []any{parentKey}}}, baseQuery.wheres...)
-	baseQuery.Select(fmt.Sprintf("%s AS %s", builder.quoteIdentifier(cfg.RelatedKey), builder.quoteIdentifier(relationKeyMetadataColumn)))
+	prependRelationMembership(baseQuery, cfg.RelatedKey, relatedIDs)
+	addRelationRawKeyMetadataSelect(baseQuery, cfg.RelatedKey)
 
 	field, err := relationFieldByName(parent, node.name)
 	if err != nil {

@@ -65,6 +65,36 @@ func TestBuildWheresWithIN(t *testing.T) {
 	}
 }
 
+func TestBuildWheresExpandsByteListForIn(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, nil, "", nil, nil)
+	q.wheres = []whereClause{
+		{_type: "", query: "status IN (?)", args: []any{[]byte{1, 2}}},
+	}
+
+	where, args := NewBuilder(q).buildWheres()
+	if !strings.Contains(where, "IN (?, ?)") {
+		t.Fatalf("expected byte list IN expansion, got %q", where)
+	}
+	if len(args) != 2 {
+		t.Fatalf("expected two byte list bindings, got %#v", args)
+	}
+}
+
+func TestBuildWheresKeepsByteScalarForEquality(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, nil, "", nil, nil)
+	q.wheres = []whereClause{
+		{_type: "", query: "digest = ?", args: []any{[]byte{1, 2}}},
+	}
+
+	where, args := NewBuilder(q).buildWheres()
+	if !strings.Contains(where, "digest = ?") {
+		t.Fatalf("expected byte equality placeholder to remain scalar, got %q", where)
+	}
+	if len(args) != 1 {
+		t.Fatalf("expected one byte scalar binding, got %#v", args)
+	}
+}
+
 func TestBuildWheresNotInPostgres(t *testing.T) {
 	q := NewQuery(context.TODO(), nil, driver.NewPostgreSQL(), "", nil, nil)
 	q.WhereNotIn("id", []any{1, 2})

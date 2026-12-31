@@ -547,6 +547,35 @@ type relationEmployee struct {
 
 func (relationEmployee) TableName() string { return "employees" }
 
+type relationCaseUser struct {
+	ID   string
+	Name string
+}
+
+func (relationCaseUser) TableName() string { return "case_users" }
+
+type relationCasePost struct {
+	ID     int
+	UserID string
+	User   *relationCaseUser
+}
+
+func (relationCasePost) TableName() string { return "case_posts" }
+
+type relationNumericUser struct {
+	ID    int
+	Posts []relationNumericPost
+}
+
+func (relationNumericUser) TableName() string { return "numeric_users" }
+
+type relationNumericPost struct {
+	ID                    int
+	RelationNumericUserID int
+}
+
+func (relationNumericPost) TableName() string { return "numeric_posts" }
+
 func TestEagerLoadingNestedRelationsAreBatched(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -843,7 +872,7 @@ func TestEagerLoadingRelationConstraintsRemainGrouped(t *testing.T) {
 		t.Fatalf("constraint was not applied per parent: %+v", users)
 	}
 	logs := q.GetQueryLog()
-	if len(logs) != 2 || !strings.Contains(logs[1].Query, "AND (") {
+	if len(logs) != 2 || !strings.Contains(logs[1].Query, "WHERE (") {
 		t.Fatalf("constraint expression was not grouped: %#v", logs)
 	}
 }
@@ -1208,6 +1237,69 @@ func TestManyToManyEagerLoadingUsesDatabaseKeyEquality(t *testing.T) {
 	}
 	if len(accounts) != 1 || len(accounts[0].Roles) != 1 || accounts[0].Roles[0].Name != "Editor" {
 		t.Fatalf("case-insensitive many-to-many row was not attached: %+v", accounts)
+	}
+}
+
+func TestBelongsToEagerLoadingAttachesEveryDatabaseEquivalentKey(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE case_users (id TEXT COLLATE NOCASE PRIMARY KEY, name TEXT)",
+		"CREATE TABLE case_posts (id INTEGER PRIMARY KEY, user_id TEXT COLLATE NOCASE)",
+		"INSERT INTO case_users (id, name) VALUES ('editor', 'Editor')",
+		"INSERT INTO case_posts (id, user_id) VALUES (1, 'Editor'), (2, 'editor')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var posts []relationCasePost
+	if err := q.Model(&relationCasePost{}).With("User").Find(&posts); err != nil {
+		t.Fatalf("case-insensitive eager loading failed: %v", err)
+	}
+	if len(posts) != 2 || posts[0].User == nil || posts[1].User == nil {
+		t.Fatalf("database-equivalent keys did not all receive the relation: %+v", posts)
+	}
+	if posts[0].User.ID != "editor" || posts[1].User.ID != "editor" {
+		t.Fatalf("unexpected case-insensitive users: %+v", posts)
+	}
+}
+
+func TestHasManyEagerLoadingUsesOrdinalForNumericTextKeys(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("Failed to open database: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	statements := []string{
+		"CREATE TABLE numeric_users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE numeric_posts (id INTEGER PRIMARY KEY, relation_numeric_user_id TEXT)",
+		"INSERT INTO numeric_users (id) VALUES (2)",
+		"INSERT INTO numeric_posts (id, relation_numeric_user_id) VALUES (1, '2')",
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("Failed test setup: %v", err)
+		}
+	}
+
+	q := NewQuery(context.Background(), db, nil, "", nil, nil)
+	var users []relationNumericUser
+	if err := q.Model(&relationNumericUser{}).With("Posts").Find(&users); err != nil {
+		t.Fatalf("numeric-text eager loading failed: %v", err)
+	}
+	if len(users) != 1 || len(users[0].Posts) != 1 || users[0].Posts[0].ID != 1 {
+		t.Fatalf("numeric text key relation was not attached: %+v", users)
 	}
 }
 

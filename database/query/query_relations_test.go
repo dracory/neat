@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dracory/neat/contracts/database/orm"
+	neatdriver "github.com/dracory/neat/database/driver"
 	_ "modernc.org/sqlite"
 )
 
@@ -1412,5 +1413,29 @@ func TestNormalizeRelationKeyHandlesNilNullablePointer(t *testing.T) {
 	var key *sql.NullInt64
 	if got := normalizeRelationKey(key); got != nil {
 		t.Fatalf("expected nil nullable pointer key to normalize to nil, got %#v", got)
+	}
+}
+
+func TestOracleRelationKeyInputJoinUsesPortableProjection(t *testing.T) {
+	q := NewQuery(context.TODO(), nil, neatdriver.NewOracle(), "", nil, nil)
+	relatedQuery := q.newQuery().Table("users").(*Query).Select("*").(*Query)
+	addRelationKeyInputJoin(relatedQuery, "id", []any{1, 2})
+	addRelationOrdinalMetadataSelect(relatedQuery)
+
+	querySQL, args := NewBuilder(relatedQuery).BuildSelect()
+	if strings.Contains(querySQL, "SELECT *") {
+		t.Fatalf("oracle relation query kept an unqualified wildcard: %s", querySQL)
+	}
+	if !strings.Contains(querySQL, `"USERS".*`) {
+		t.Fatalf("oracle relation query did not qualify the wildcard: %s", querySQL)
+	}
+	if !strings.Contains(querySQL, " FROM DUAL") {
+		t.Fatalf("oracle ordinal input relation does not select from DUAL: %s", querySQL)
+	}
+	if strings.Contains(querySQL, ` AS "__NEAT_RELATION_KEYS"`) {
+		t.Fatalf("oracle table alias uses unsupported AS: %s", querySQL)
+	}
+	if len(args) != 2 {
+		t.Fatalf("expected two input key bindings, got %#v", args)
 	}
 }
