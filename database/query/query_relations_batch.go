@@ -390,8 +390,22 @@ func replaceGeneratedPlaceholders(expression string, placeholder func(int) strin
 }
 
 func addRelationKeyMetadataSelect(relatedQuery *Query, column string, values []any) bool {
+	builder := NewBuilder(relatedQuery)
+	for i, selectedColumn := range relatedQuery.selects {
+		if selectedColumn.expr != "*" {
+			continue
+		}
+		tableQualifier := baseTableQualifier(relatedQuery.table)
+		if tableQualifier == "" {
+			tableQualifier = relatedQuery.table
+		}
+		// Oracle does not accept a bare "*" alongside additional select
+		// expressions, so expand it to the base table's qualified star.
+		relatedQuery.selects[i].expr = builder.quoteIdentifier(tableQualifier) + ".*"
+		break
+	}
 	expression, args, useOrdinal := relationKeyMatchExpression(relatedQuery, column, values)
-	alias := NewBuilder(relatedQuery).quoteIdentifier(relationKeyMetadataColumn)
+	alias := builder.quoteIdentifier(relationKeyMetadataColumn)
 	relatedQuery.Select(fmt.Sprintf("%s AS %s", expression, alias), args...)
 	return useOrdinal
 }
