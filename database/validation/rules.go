@@ -1,6 +1,8 @@
 package validation
 
 import (
+	"math"
+	"math/big"
 	"net/mail"
 	"net/url"
 	"reflect"
@@ -89,42 +91,73 @@ func stringValue(value any) (string, bool) {
 }
 
 func minRule(value any, param string) bool {
-	minimum, err := strconv.ParseFloat(param, 64)
-	if err != nil {
-		return false
-	}
-	size, ok := measuredValue(value)
-	return ok && size >= minimum
+	comparison, ok := compareMeasuredValue(value, param)
+	return ok && comparison >= 0
 }
 
 func maxRule(value any, param string) bool {
-	maximum, err := strconv.ParseFloat(param, 64)
-	if err != nil {
-		return false
-	}
-	size, ok := measuredValue(value)
-	return ok && size <= maximum
+	comparison, ok := compareMeasuredValue(value, param)
+	return ok && comparison <= 0
 }
 
 func lenRule(value any, param string) bool {
-	expected, err := strconv.ParseFloat(param, 64)
-	if err != nil {
-		return false
-	}
-	size, ok := measuredValue(value)
-	return ok && size == expected
+	comparison, ok := compareMeasuredValue(value, param)
+	return ok && comparison == 0
 }
 
-func measuredValue(value any) (float64, bool) {
+// compareMeasuredValue compares a numeric value or a length with a tag
+// parameter. Integer-sized values use exact rational comparisons so large
+// int64 and uint64 values do not pass incorrect bounds through float64
+// rounding. Floating-point values retain ordinary float64 comparison
+// semantics.
+func compareMeasuredValue(value any, param string) (int, bool) {
 	v := dereference(reflect.ValueOf(value))
 	if !v.IsValid() {
 		return 0, false
 	}
+
 	switch v.Kind() {
 	case reflect.String, reflect.Array, reflect.Slice, reflect.Map, reflect.Chan:
-		return float64(v.Len()), true
+		return compareIntExactly(int64(v.Len()), param)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return compareIntExactly(v.Int(), param)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return compareUintExactly(v.Uint(), param)
+	case reflect.Float32, reflect.Float64:
+		return compareFloat(v.Float(), param)
 	}
-	return numericValue(value)
+	return 0, false
+}
+
+func compareIntExactly(value int64, param string) (int, bool) {
+	bound, ok := new(big.Rat).SetString(param)
+	if !ok {
+		return 0, false
+	}
+	return new(big.Rat).SetInt64(value).Cmp(bound), true
+}
+
+func compareUintExactly(value uint64, param string) (int, bool) {
+	bound, ok := new(big.Rat).SetString(param)
+	if !ok {
+		return 0, false
+	}
+	integer := new(big.Int).SetUint64(value)
+	return new(big.Rat).SetInt(integer).Cmp(bound), true
+}
+
+func compareFloat(value float64, param string) (int, bool) {
+	bound, err := strconv.ParseFloat(param, 64)
+	if err != nil || math.IsNaN(value) || math.IsNaN(bound) {
+		return 0, false
+	}
+	if value < bound {
+		return -1, true
+	}
+	if value > bound {
+		return 1, true
+	}
+	return 0, true
 }
 
 func numericValue(value any) (float64, bool) {

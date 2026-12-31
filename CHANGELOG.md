@@ -36,6 +36,22 @@ newCode()
 
 ### Current Breaking Changes
 
+#### `Query` interface adds `Validate`
+
+**Version**: 2026-12-31
+
+**Impact**: `contracts/database/orm.Query` now includes `Validate(groups ...string) error` for built-in model validation. Applications using Neat's built-in query implementation need no changes. Custom implementations of the `Query` interface must add the method to satisfy the updated contract.
+
+**Migration**:
+
+```go
+// Add this method to custom Query implementations. If the implementation
+// does not support validation, return an explanatory error.
+func (q *CustomQuery) Validate(groups ...string) error {
+    return errors.New("model validation is not supported")
+}
+```
+
 #### `GenerateID` removed in favour of stdlib `uuid`; `support/uid` removed; `ShortID` renamed to `StringID`
 
 **Version**: 2026-10-16

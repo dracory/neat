@@ -213,3 +213,96 @@ func TestErrorsUnwrapsFieldErrors(t *testing.T) {
 		t.Fatalf("unexpected field error: %#v", fieldError)
 	}
 }
+
+func TestInterfaceBackedCycleDoesNotRecurseForever(t *testing.T) {
+	type node struct {
+		Name string `validate:"required"`
+		Next any
+	}
+	root := &node{Name: "root"}
+	root.Next = root
+
+	if err := Validate(root); err != nil {
+		t.Fatalf("expected interface-backed cyclic valid model to finish validation, got %v", err)
+	}
+}
+
+func TestOmitEmptyDoesNotSuppressRequiredGroup(t *testing.T) {
+	type input struct {
+		Password string `validate:"omitempty,min=8" validate_create:"required,min=8"`
+	}
+
+	if err := Validate(&input{}); err != nil {
+		t.Fatalf("expected base validation to omit empty password, got %v", err)
+	}
+	errs := validationErrors(t, Validate(&input{}, "create"))
+	if !errs.Has("password") {
+		t.Fatalf("expected create-group password error, got %#v", errs)
+	}
+}
+
+func TestOmitEmptyInGroupDoesNotSuppressBaseRequired(t *testing.T) {
+	type input struct {
+		Name string `validate:"required" validate_update:"omitempty,min=3"`
+	}
+
+	errs := validationErrors(t, Validate(&input{}, "update"))
+	if !errs.Has("name") {
+		t.Fatalf("expected base required error, got %#v", errs)
+	}
+}
+
+func TestRequiredBeforeOmitEmptyStillRuns(t *testing.T) {
+	type input struct {
+		Name string `validate:"required,omitempty,min=3"`
+	}
+
+	errs := validationErrors(t, Validate(&input{}))
+	if len(errs) != 1 || errs[0].Rule != "required" {
+		t.Fatalf("expected one required error, got %#v", errs)
+	}
+}
+
+func TestLargeIntegerBoundsAreExact(t *testing.T) {
+	type input struct {
+		Value int64 `validate:"max=9007199254740992"`
+	}
+	errs := validationErrors(t, Validate(&input{Value: 9007199254740993}))
+	if !errs.Has("value") {
+		t.Fatalf("expected large integer max error, got %#v", errs)
+	}
+
+	type boundary struct {
+		Value int64 `validate:"max=9007199254740992"`
+	}
+	if err := Validate(&boundary{Value: 9007199254740992}); err != nil {
+		t.Fatalf("expected exact boundary to pass, got %v", err)
+	}
+
+	type unsigned struct {
+		Value uint64 `validate:"max=18446744073709551615"`
+	}
+	if err := Validate(&unsigned{Value: 18446744073709551615}); err != nil {
+		t.Fatalf("expected uint64 max boundary to pass, got %v", err)
+	}
+}
+
+func TestGormOptionsFallBackToJSONFieldName(t *testing.T) {
+	type input struct {
+		Name string `gorm:"size:255" json:"name" validate:"required"`
+	}
+	errs := validationErrors(t, Validate(&input{}))
+	if !errs.Has("name") {
+		t.Fatalf("expected json field name, got %#v", errs)
+	}
+}
+
+func TestGormColumnStillPreferred(t *testing.T) {
+	type input struct {
+		Name string `gorm:"column:display_name;size:255" json:"name" validate:"required"`
+	}
+	errs := validationErrors(t, Validate(&input{}))
+	if !errs.Has("display_name") {
+		t.Fatalf("expected gorm column field name, got %#v", errs)
+	}
+}

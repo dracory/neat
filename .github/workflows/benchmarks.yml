@@ -107,7 +107,7 @@ jobs:
           POSTGRES_DB: test
           POSTGRES_USER: test
         ports:
-          - "55432:5432"
+          - "15432:5432"
         options: >-
           --health-cmd="pg_isready"
           --health-interval=10s
@@ -121,7 +121,7 @@ jobs:
       MYSQL_USER: root
       MYSQL_PASS: root
       POSTGRES_HOST: 127.0.0.1
-      POSTGRES_PORT: 55432
+      POSTGRES_PORT: 15432
       POSTGRES_DATABASE: test
       POSTGRES_USER: test
       POSTGRES_PASS: test
@@ -159,7 +159,7 @@ jobs:
         if: matrix.engine == 'postgres'
         run: |
           for i in {1..30}; do
-            if PGPASSWORD=test psql -h 127.0.0.1 -p 55432 -d test -U test -c "SELECT 1;" > /dev/null 2>&1; then
+            if PGPASSWORD=test psql -h 127.0.0.1 -p 15432 -d test -U test -c "SELECT 1;" > /dev/null 2>&1; then
               echo "PostgreSQL is ready!"
               break
             fi

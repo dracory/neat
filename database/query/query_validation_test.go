@@ -61,3 +61,19 @@ func TestValidateWithoutModel(t *testing.T) {
 		t.Fatal("expected missing model error")
 	}
 }
+
+func TestValidateRejectsInferredPlaceholderModel(t *testing.T) {
+	var users []validationQueryUser
+	q := NewQuery(context.Background(), nil, nil, "", nil, nil)
+	q.inferTableFromValue(&users)
+
+	if q.model == nil {
+		t.Fatal("expected inferred placeholder model")
+	}
+	if q.modelExplicit {
+		t.Fatal("inferred model should not be explicit")
+	}
+	if err := q.Validate(); err == nil {
+		t.Fatal("expected inferred placeholder model to be rejected")
+	}
+}

@@ -7,7 +7,7 @@ import (
 
 // Validate validates the model configured with Model using validate struct tags.
 func (q *Query) Validate(groups ...string) error {
-	if q == nil || q.model == nil {
+	if q == nil || q.model == nil || !q.modelExplicit {
 		return neaterrors.ErrNilModel
 	}
 	return validation.Validate(q.model, groups...)

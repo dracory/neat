@@ -4,13 +4,14 @@ package validation
 import (
 	"errors"
 	"fmt"
-
-	neaterrors "github.com/dracory/neat/errors"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	neaterrors "github.com/dracory/neat/errors"
+	"github.com/dracory/neat/support/structref"
 )
 
 // RuleFunc reports whether value satisfies a validation rule. Param contains
@@ -228,10 +229,13 @@ func (v *Validator) snapshot() (map[string]RuleFunc, map[string]map[string]strin
 }
 
 func validateStruct(value reflect.Value, prefix string, groups map[string]bool, rules map[string]RuleFunc, translations map[string]map[string]string, locale string, seen map[visitKey]bool) []FieldError {
-	if key, ok := valueIdentity(value); ok {
+	keys := valueIdentities(value)
+	for _, key := range keys {
 		if seen[key] {
 			return nil
 		}
+	}
+	for _, key := range keys {
 		seen[key] = true
 		defer delete(seen, key)
 	}
@@ -239,6 +243,14 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 	value = dereference(value)
 	if !value.IsValid() || value.Kind() != reflect.Struct {
 		return nil
+	}
+	if value.CanAddr() {
+		key := visitKey{typeOfValue: value.Type(), pointer: value.Addr().Pointer()}
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		defer delete(seen, key)
 	}
 
 	result := make([]FieldError, 0)
@@ -255,46 +267,50 @@ func validateStruct(value reflect.Value, prefix string, groups map[string]bool, 
 			fieldName = prefix + "." + fieldName
 		}
 
-		definitions := parseTagRules(structField.Tag.Get("validate"))
+		result = append(result, validateRuleTag(structField.Tag.Get("validate"), fieldName, fieldValue, rules, translations, locale)...)
+
 		groupNames := make([]string, 0, len(groups))
 		for group := range groups {
 			groupNames = append(groupNames, group)
 		}
 		sort.Strings(groupNames)
 		for _, group := range groupNames {
-			definitions = append(definitions, parseTagRules(structField.Tag.Get("validate_"+group))...)
-		}
-
-		if shouldOmitEmpty(definitions, fieldValue) {
-			continue
-		}
-
-		for _, definition := range definitions {
-			if definition.name == "omitempty" {
-				continue
-			}
-			rule, exists := rules[definition.name]
-			if !exists {
-				result = append(result, FieldError{
-					Field:   fieldName,
-					Rule:    definition.name,
-					Param:   definition.param,
-					Message: fmt.Sprintf("unknown validation rule %q for %s", definition.name, humanizeField(fieldName)),
-				})
-				continue
-			}
-			if !rule(fieldValueInterface(fieldValue), definition.param) {
-				result = append(result, FieldError{
-					Field:   fieldName,
-					Rule:    definition.name,
-					Param:   definition.param,
-					Message: messageFor(fieldName, definition, translations, locale),
-				})
-			}
+			result = append(result, validateRuleTag(structField.Tag.Get("validate_"+group), fieldName, fieldValue, rules, translations, locale)...)
 		}
 
 		if isNestedStruct(fieldValue) {
 			result = append(result, validateStruct(fieldValue, fieldName, groups, rules, translations, locale, seen)...)
+		}
+	}
+	return result
+}
+
+func validateRuleTag(tag string, fieldName string, fieldValue reflect.Value, rules map[string]RuleFunc, translations map[string]map[string]string, locale string) []FieldError {
+	result := make([]FieldError, 0)
+	for _, definition := range parseTagRules(tag) {
+		if definition.name == "omitempty" {
+			if !requiredRule(fieldValueInterface(fieldValue), "") {
+				return result
+			}
+			continue
+		}
+		rule, exists := rules[definition.name]
+		if !exists {
+			result = append(result, FieldError{
+				Field:   fieldName,
+				Rule:    definition.name,
+				Param:   definition.param,
+				Message: fmt.Sprintf("unknown validation rule %q for %s", definition.name, humanizeField(fieldName)),
+			})
+			continue
+		}
+		if !rule(fieldValueInterface(fieldValue), definition.param) {
+			result = append(result, FieldError{
+				Field:   fieldName,
+				Rule:    definition.name,
+				Param:   definition.param,
+				Message: messageFor(fieldName, definition, translations, locale),
+			})
 		}
 	}
 	return result
@@ -305,20 +321,27 @@ type visitKey struct {
 	pointer     uintptr
 }
 
-func valueIdentity(value reflect.Value) (visitKey, bool) {
+func valueIdentities(value reflect.Value) []visitKey {
 	if !value.IsValid() {
-		return visitKey{}, false
+		return nil
 	}
-	if value.Kind() == reflect.Pointer {
-		if value.IsNil() {
-			return visitKey{}, false
+
+	keys := make([]visitKey, 0, 2)
+	current := value
+	for current.IsValid() && current.Kind() == reflect.Interface {
+		if current.IsNil() {
+			return keys
 		}
-		return visitKey{typeOfValue: value.Type().Elem(), pointer: value.Pointer()}, true
+		current = current.Elem()
 	}
-	if value.Kind() == reflect.Struct && value.CanAddr() {
-		return visitKey{typeOfValue: value.Type(), pointer: value.Addr().Pointer()}, true
+	if current.IsValid() && current.Kind() == reflect.Pointer {
+		if current.IsNil() {
+			return keys
+		}
+		keys = append(keys, visitKey{typeOfValue: current.Type().Elem(), pointer: current.Pointer()})
 	}
-	return visitKey{}, false
+
+	return keys
 }
 
 type parsedRule struct {
@@ -343,15 +366,6 @@ func parseTagRules(tag string) []parsedRule {
 	return rules
 }
 
-func shouldOmitEmpty(rules []parsedRule, value reflect.Value) bool {
-	for _, rule := range rules {
-		if rule.name == "omitempty" {
-			return !requiredRule(fieldValueInterface(value), "")
-		}
-	}
-	return false
-}
-
 func fieldValueInterface(value reflect.Value) any {
 	if !value.IsValid() {
 		return nil
@@ -371,46 +385,7 @@ func isNestedStruct(value reflect.Value) bool {
 }
 
 func fieldLabel(field reflect.StructField) string {
-	if name := tagName(field.Tag.Get("db")); name != "" {
-		return name
-	}
-	if name := tagName(field.Tag.Get("neat")); name != "" {
-		return name
-	}
-	if name := tagName(field.Tag.Get("gorm")); name != "" {
-		return name
-	}
-	if name := tagName(field.Tag.Get("json")); name != "" {
-		return name
-	}
-	return snakeCase(field.Name)
-}
-
-func tagName(tag string) string {
-	if tag == "" || tag == "-" {
-		return ""
-	}
-	for _, part := range strings.Split(tag, ";") {
-		if strings.HasPrefix(part, "column:") {
-			return strings.TrimPrefix(part, "column:")
-		}
-	}
-	name, _, _ := strings.Cut(tag, ",")
-	if name == "-" {
-		return ""
-	}
-	return name
-}
-
-func snakeCase(value string) string {
-	var builder strings.Builder
-	for i, r := range value {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			builder.WriteByte('_')
-		}
-		builder.WriteRune(r)
-	}
-	return strings.ToLower(builder.String())
+	return structref.FieldColumnName(field)
 }
 
 func humanizeField(field string) string {
