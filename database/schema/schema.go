@@ -360,6 +360,14 @@ func (r *Schema) GetIndexes(table string) ([]contractsschema.Index, error) {
 }
 
 func (r *Schema) GetForeignKeys(table string) ([]contractsschema.ForeignKey, error) {
+	schemaName := r.schema
+	if _, ok := r.grammar.(*grammars.Postgres); ok {
+		var err error
+		schemaName, table, err = parsePostgresMetadataReference(table, r.schema)
+		if err != nil {
+			return nil, err
+		}
+	}
 	table = r.prefix + table
 
 	var dbForeignKeys []contractsschema.DBForeignKey
@@ -367,7 +375,7 @@ func (r *Schema) GetForeignKeys(table string) ([]contractsschema.ForeignKey, err
 	if query == nil {
 		return nil, fmt.Errorf("query not initialized")
 	}
-	if err := query.Raw(r.grammar.CompileForeignKeys(r.schema, table)).Scan(&dbForeignKeys); err != nil {
+	if err := query.Raw(r.grammar.CompileForeignKeys(schemaName, table)).Scan(&dbForeignKeys); err != nil {
 		return nil, err
 	}
 

@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/dracory/neat/contracts/database/orm"
 	contractsschema "github.com/dracory/neat/contracts/database/schema"
@@ -182,7 +183,7 @@ func (r *PostgresSchema) DropAllViews() error {
 }
 
 func (r *PostgresSchema) GetColumns(table string) ([]contractsschema.Column, error) {
-	schema, table, err := parseSchemaAndTable(table, r.schema)
+	schema, table, err := parsePostgresMetadataReference(table, r.schema)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +203,7 @@ func (r *PostgresSchema) GetColumns(table string) ([]contractsschema.Column, err
 }
 
 func (r *PostgresSchema) GetIndexes(table string) ([]contractsschema.Index, error) {
-	schema, table, err := parseSchemaAndTable(table, r.schema)
+	schema, table, err := parsePostgresMetadataReference(table, r.schema)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +220,17 @@ func (r *PostgresSchema) GetIndexes(table string) ([]contractsschema.Index, erro
 	}
 
 	return r.processor.ProcessIndexes(dbIndexes), nil
+}
+
+func parsePostgresMetadataReference(reference, defaultSchema string) (string, string, error) {
+	schema, table, err := parseSchemaAndTable(reference, defaultSchema)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.Contains(reference, ".") {
+		schema = ""
+	}
+	return schema, table, nil
 }
 
 func (r *PostgresSchema) GetTypes() ([]contractsschema.Type, error) {
