@@ -39,6 +39,15 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 		t.Fatalf("create custom schema: %v", err)
 	}
 	if _, err := adminDB.Exec(`
+		CREATE SCHEMA IF NOT EXISTS neat_sqldb_outside;
+		CREATE TABLE IF NOT EXISTS neat_sqldb_outside.neat_sqldb_hidden (
+			id varchar(40) primary key
+		);
+	`); err != nil {
+		_ = adminDB.Close()
+		t.Fatalf("create hidden schema table: %v", err)
+	}
+	if _, err := adminDB.Exec(`
 		CREATE TABLE IF NOT EXISTS public.neat_sqldb_fallback_parent (
 			id varchar(40) primary key
 		);
@@ -55,6 +64,7 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = adminDB.Exec(`DROP TABLE IF EXISTS public.neat_sqldb_fallback_child, public.neat_sqldb_fallback_parent`)
 		_, _ = adminDB.Exec(`DROP SCHEMA IF EXISTS neat_sqldb_custom CASCADE`)
+		_, _ = adminDB.Exec(`DROP SCHEMA IF EXISTS neat_sqldb_outside CASCADE`)
 		_ = adminDB.Close()
 	})
 
@@ -108,5 +118,18 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 	}
 	if len(fallbackForeignKeys) == 0 {
 		t.Fatal("GetForeignKeys returned no keys for a table resolved through the public search_path fallback")
+	}
+
+	if !db.Schema().HasTable(tableName) {
+		t.Fatal("HasTable did not find the table in the connection search_path schema")
+	}
+	if !db.Schema().HasTable(fallbackTable) {
+		t.Fatal("HasTable did not find the public table resolved through the search_path fallback")
+	}
+	if db.Schema().HasTable("neat_sqldb_hidden") {
+		t.Fatal("HasTable resolved an unqualified table outside the connection search_path")
+	}
+	if !db.Schema().HasTable("neat_sqldb_outside.neat_sqldb_hidden") {
+		t.Fatal("HasTable did not find an explicitly schema-qualified table")
 	}
 }
