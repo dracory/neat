@@ -57,11 +57,13 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 		);
 		CREATE INDEX IF NOT EXISTS neat_sqldb_fallback_child_parent_idx
 			ON public.neat_sqldb_fallback_child(parent_id);
+		CREATE OR REPLACE VIEW public.neat_sqldb_view_only AS SELECT 1::integer AS id;
 	`); err != nil {
 		_ = adminDB.Close()
 		t.Fatalf("create public fallback tables: %v", err)
 	}
 	t.Cleanup(func() {
+		_, _ = adminDB.Exec(`DROP VIEW IF EXISTS public.neat_sqldb_view_only`)
 		_, _ = adminDB.Exec(`DROP TABLE IF EXISTS public.neat_sqldb_fallback_child, public.neat_sqldb_fallback_parent`)
 		_, _ = adminDB.Exec(`DROP SCHEMA IF EXISTS neat_sqldb_custom CASCADE`)
 		_, _ = adminDB.Exec(`DROP SCHEMA IF EXISTS neat_sqldb_outside CASCADE`)
@@ -128,6 +130,9 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 	}
 	if db.Schema().HasTable("neat_sqldb_hidden") {
 		t.Fatal("HasTable resolved an unqualified table outside the connection search_path")
+	}
+	if db.Schema().HasTable("neat_sqldb_view_only") {
+		t.Fatal("HasTable treated a PostgreSQL view as a table")
 	}
 	if !db.Schema().HasTable("neat_sqldb_outside.neat_sqldb_hidden") {
 		t.Fatal("HasTable did not find an explicitly schema-qualified table")

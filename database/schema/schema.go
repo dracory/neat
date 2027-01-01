@@ -1,7 +1,6 @@
 package schema
 
 import (
-	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -470,18 +469,18 @@ func (r *Schema) HasTable(name string) bool {
 
 func (r *Schema) postgresHasTableInSearchPath(tableName string) bool {
 	var result struct {
-		Ref sql.NullString `db:"ref"`
+		Exists bool `db:"exists"`
 	}
 	query := r.getQuery()
 	if query == nil {
 		r.log.Errorf("query not initialized")
 		return false
 	}
-	if err := query.Raw("select to_regclass(quote_ident($1)) as ref", tableName).Scan(&result); err != nil {
+	if err := query.Raw("select exists (select 1 from pg_class where oid = to_regclass(quote_ident($1)) and relkind in ('r', 'p')) as exists", tableName).Scan(&result); err != nil {
 		r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.orm.Name(), err).Error())
 		return false
 	}
-	return result.Ref.Valid
+	return result.Exists
 }
 
 func (r *Schema) HasType(name string) bool {
