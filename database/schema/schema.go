@@ -442,6 +442,13 @@ func (r *Schema) HasTable(name string) bool {
 	}
 
 	tableName := r.prefix + name
+	if tableName == "" {
+		return false
+	}
+
+	if _, ok := r.grammar.(*grammars.Postgres); ok && schema == "" {
+		return r.postgresHasTableInSearchPath(tableName)
+	}
 
 	tables, err := r.GetTables()
 	if err != nil {
@@ -458,6 +465,22 @@ func (r *Schema) HasTable(name string) bool {
 	}
 
 	return false
+}
+
+func (r *Schema) postgresHasTableInSearchPath(tableName string) bool {
+	var result struct {
+		Exists bool `db:"exists"`
+	}
+	query := r.getQuery()
+	if query == nil {
+		r.log.Errorf("query not initialized")
+		return false
+	}
+	if err := query.Raw("select exists (select 1 from pg_class where oid = to_regclass(quote_ident($1)) and relkind in ('r', 'p')) as exists", tableName).Scan(&result); err != nil {
+		r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.orm.Name(), err).Error())
+		return false
+	}
+	return result.Exists
 }
 
 func (r *Schema) HasType(name string) bool {
