@@ -87,8 +87,8 @@ func (r *Postgres) CompileColumns(schema, table string) string {
 			"(select pg_get_expr(adbin, adrelid) from pg_attrdef where c.oid = pg_attrdef.adrelid and pg_attrdef.adnum = a.attnum) as default, "+
 			"col_description(c.oid, a.attnum) as comment "+
 			"from pg_attribute a, pg_class c, pg_type t, pg_namespace n "+
-			"where c.relname = %s and n.nspname = %s and a.attnum > 0 and a.attrelid = c.oid and a.atttypid = t.oid and n.oid = c.relnamespace "+
-			"order by a.attnum", r.wrap.Quote(table), r.wrap.Quote(schema))
+			"where %s and a.attnum > 0 and a.attrelid = c.oid and a.atttypid = t.oid and n.oid = c.relnamespace "+
+			"order by a.attnum", r.compileTablePredicate(schema, table, "c", "n"))
 }
 
 func (r *Postgres) CompileComment(blueprint schema.Blueprint, command *schema.Command) (string, error) {
@@ -322,10 +322,9 @@ func (r *Postgres) CompileForeignKeys(schema, table string) string {
 		JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS conseq(num, ord) ON TRUE 
 		JOIN pg_attribute la ON la.attrelid = c.conrelid AND la.attnum = conseq.num 
 		JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[conseq.ord] 
-		WHERE c.contype = 'f' AND tc.relname = %s AND tn.nspname = %s 
+		WHERE c.contype = 'f' AND %s
 		GROUP BY c.conname, fn.nspname, fc.relname, c.confupdtype, c.confdeltype`,
-		r.wrap.Quote(table),
-		r.wrap.Quote(schema),
+		r.compileTablePredicate(schema, table, "tc", "tn"),
 	)
 }
 
@@ -394,9 +393,24 @@ func (r *Postgres) CompileIndexes(schema, table string) string {
 			"join pg_am am on am.oid = ic.relam "+
 			"join lateral unnest(i.indkey) with ordinality as indseq(num, ord) on true "+
 			"left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = indseq.num "+
-			"where tc.relname = %s and tn.nspname = %s "+
+			"where %s "+
 			"group by ic.relname, am.amname, i.indisunique, i.indisprimary",
+		r.compileTablePredicate(schema, table, "tc", "tn"),
+	)
+}
+
+// compileTablePredicate matches qualified table references exactly. An empty
+// schema means the reference was unqualified, so resolve it through the
+// connection search path just as PostgreSQL does for SQL statements.
+func (r *Postgres) compileTablePredicate(schema, table, tableAlias, namespaceAlias string) string {
+	if schema == "" {
+		return fmt.Sprintf("%s.oid = to_regclass(quote_ident(%s))", tableAlias, r.wrap.Quote(table))
+	}
+
+	return fmt.Sprintf("%s.relname = %s and %s.nspname = %s",
+		tableAlias,
 		r.wrap.Quote(table),
+		namespaceAlias,
 		r.wrap.Quote(schema),
 	)
 }

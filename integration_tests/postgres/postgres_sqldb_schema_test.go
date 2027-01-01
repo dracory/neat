@@ -38,12 +38,27 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 		_ = adminDB.Close()
 		t.Fatalf("create custom schema: %v", err)
 	}
+	if _, err := adminDB.Exec(`
+		CREATE TABLE IF NOT EXISTS public.neat_sqldb_fallback_parent (
+			id varchar(40) primary key
+		);
+		CREATE TABLE IF NOT EXISTS public.neat_sqldb_fallback_child (
+			id varchar(40) primary key,
+			parent_id varchar(40) references public.neat_sqldb_fallback_parent(id)
+		);
+		CREATE INDEX IF NOT EXISTS neat_sqldb_fallback_child_parent_idx
+			ON public.neat_sqldb_fallback_child(parent_id);
+	`); err != nil {
+		_ = adminDB.Close()
+		t.Fatalf("create public fallback tables: %v", err)
+	}
 	t.Cleanup(func() {
+		_, _ = adminDB.Exec(`DROP TABLE IF EXISTS public.neat_sqldb_fallback_child, public.neat_sqldb_fallback_parent`)
 		_, _ = adminDB.Exec(`DROP SCHEMA IF EXISTS neat_sqldb_custom CASCADE`)
 		_ = adminDB.Close()
 	})
 
-	sqlDB, err := sql.Open("postgres", baseDSN+`&search_path=neat_sqldb_custom`)
+	sqlDB, err := sql.Open("postgres", baseDSN+`&search_path=neat_sqldb_custom,public`)
 	if err != nil {
 		t.Fatalf("open search_path connection: %v", err)
 	}
@@ -68,5 +83,30 @@ func TestNewFromSQLDBDetectsSearchPathSchema(t *testing.T) {
 	}
 	if len(indexes) == 0 {
 		t.Fatal("GetIndexes returned no indexes for a table in the connection search_path schema")
+	}
+
+	const fallbackTable = "neat_sqldb_fallback_child"
+	fallbackIndexes, err := db.Schema().GetIndexes(fallbackTable)
+	if err != nil {
+		t.Fatalf("GetIndexes for public fallback table: %v", err)
+	}
+	if len(fallbackIndexes) == 0 {
+		t.Fatal("GetIndexes returned no indexes for a table resolved through the public search_path fallback")
+	}
+
+	fallbackColumns, err := db.Schema().GetColumns(fallbackTable)
+	if err != nil {
+		t.Fatalf("GetColumns for public fallback table: %v", err)
+	}
+	if len(fallbackColumns) == 0 {
+		t.Fatal("GetColumns returned no columns for a table resolved through the public search_path fallback")
+	}
+
+	fallbackForeignKeys, err := db.Schema().GetForeignKeys(fallbackTable)
+	if err != nil {
+		t.Fatalf("GetForeignKeys for public fallback table: %v", err)
+	}
+	if len(fallbackForeignKeys) == 0 {
+		t.Fatal("GetForeignKeys returned no keys for a table resolved through the public search_path fallback")
 	}
 }
